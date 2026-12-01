@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 
 class Topic(StrEnum):
@@ -25,6 +25,13 @@ class _Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Citation(_Record):
+    role: Literal["교리 문헌", "교단 평가", "당사자 설명"]
+    label: str = Field(min_length=1)  # 발행 주체, 문헌명, 장·항 또는 문서 내 위치
+    url: HttpUrl
+    note: str = Field(min_length=1)  # 이 출처에서 확인할 수 있는 범위
+
+
 class OrthodoxDoc(_Record):
     """정통 교리 문서의 한 조항(문답 하나, 신조의 한 단락)."""
 
@@ -34,6 +41,7 @@ class OrthodoxDoc(_Record):
     topic: Topic
     text: str = Field(min_length=1)
     scripture: list[str] = []
+    citations: list[Citation] = Field(default_factory=list)
     # 공인 번역본·원출처와 대조해 사람이 확인했는지 여부
     verified: bool = False
 
@@ -46,11 +54,12 @@ class HeresyCase(_Record):
     topic: Topic
     claim: str = Field(min_length=1)  # 해당 단체가 가르치는 내용
     keywords: list[str] = []
-    intent: str = Field(min_length=1)  # 이 교리가 노리는 원래 의도
+    intent: str | None = Field(default=None, min_length=1)  # 출처에서 확인한 의도
     refutation: str = Field(min_length=1)  # 정통 교리의 반증
     orthodox_refs: list[str] = []  # 관련 OrthodoxDoc id
     scripture: list[str] = []
     source: str | None = None  # 근거 자료(교단 결의문, 상담 자료 등)
+    citations: list[Citation] = Field(default_factory=list)
     verified: bool = False
 
 

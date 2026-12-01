@@ -39,10 +39,15 @@ def _reference_block(chunk: Chunk) -> str:
             "group": m["group"],
             "claim": m["claim"],
             "keywords": m.get("keywords", []),
-            "intent": m["intent"],
+            "intent": m.get("intent"),
             "refutation": m["refutation"],
             "scripture": m.get("scripture", []),
         }
+    body["citations"] = [
+        {key: citation[key] for key in ("role", "label", "note")}
+        for citation in chunk.metadata.get("citations", [])
+    ]
+    body["verified"] = chunk.metadata.get("verified", False)
     return f'<reference id="{chunk.id}" kind="{chunk.kind}">\n{json.dumps(body, ensure_ascii=False, indent=2)}\n</reference>'
 
 

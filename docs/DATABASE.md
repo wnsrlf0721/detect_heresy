@@ -71,10 +71,10 @@ videos ──< transcripts ──< segments
 
 | kind | 키 |
 | --- | --- |
-| `orthodox` | `source`(출처 문서), `section`(조항), `topic`, `text`(원문), `scripture`, `verified` |
-| `heresy` | `group`(단체), `topic`, `claim`(주장), `keywords`, `intent`(원래 의도), `refutation`(반증), `scripture`, `orthodox_refs`(관련 정통 조항 id), `source`, `verified` |
+| `orthodox` | `source`(문헌명), `section`(조항), `topic`, `text`(전통 번역 또는 프로젝트 요약), `scripture`, `citations`, `verified` |
+| `heresy` | `group`(단체), `topic`, `claim`(출처별 주장 요약), `keywords`, `intent`(출처로 확인된 의도, 미확인 시 null), `refutation`(프로젝트의 대조 설명), `scripture`, `orthodox_refs`(관련 정통 조항 id), `source`, `citations`, `verified` |
 
-`verified`는 사람이 원출처와 대조했는지를 나타냅니다. 지금은 모두 `false`입니다. 원본 YAML을 그대로 담는 칸이라 jsonb로 두었습니다.
+`citations`의 각 항목에는 자료 유형(`role`), 발행 주체와 문서 내 위치(`label`), 원문 주소(`url`), 그 자료가 뒷받침하는 내용(`note`)이 들어갑니다. 한 사례에 교단 평가와 당사자 설명을 함께 연결할 수 있습니다. `verified`는 레코드 전체를 사람이 검수했는지를 나타냅니다. 현재 21건은 모두 `false`입니다.
 
 ### `videos` — 분석한 영상
 
