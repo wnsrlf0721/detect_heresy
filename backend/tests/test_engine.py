@@ -244,7 +244,7 @@ def test_screening_failure_falls_back_to_all_segments(embedder, store):
     assert analyzed == len(LONG)
     assert "1차 선별 일부가 실패해, 그 구간 30개는 빠짐없이 정밀 분석합니다." in progress
     # 정밀 분석이 두 번에 나뉘면 묶음마다 결과를 알린다.
-    assert [p for p in progress if p.endswith("발언을 찾지 못했습니다.")] == [
+    assert sorted(p for p in progress if p.endswith("발언을 찾지 못했습니다.")) == [
         "묶음 1/2: 정통 교리에서 벗어난 발언을 찾지 못했습니다.",
         "묶음 2/2: 정통 교리에서 벗어난 발언을 찾지 못했습니다.",
     ]

@@ -89,12 +89,12 @@ DBMS는 **PostgreSQL**입니다. 로컬은 PostgreSQL 17, 스테이징은 Supaba
 | `topic` | text | 교리 분류. 예를 들어 `christology` |
 | `reason` | text | 발언이 기준 교리와 어긋난다고 판단한 이유 |
 | `orthodox_refutation` | text | 정통 교리에 따른 반증 |
-| `heresy_intent` | text | 비교 대상 사례의 교리 의도 |
+| `heresy_intent` | text | 인용한 사례에서 뒷받침하는 의도. 확인할 근거가 없으면 NULL |
 | `scripture` | text[] | 관련 성경 구절 목록 |
 
 ### `finding_refs` · 적발 발언과 근거 연결
 
-적발에 사용한 기준 자료 ID를 저장합니다. 결과 화면은 근거의 표시 순서를 따라 `chunks`를 조회해 제목과 발췌를 구성합니다.
+적발에 사용한 기준 자료 ID를 저장합니다. 결과 화면은 근거의 표시 순서를 따라 `chunks`를 조회해 제목, 발췌, 원문 링크와 인용 범위를 표시합니다.
 
 | 컬럼 | 타입 | 저장값 |
 | --- | --- | --- |
@@ -113,6 +113,10 @@ DBMS는 **PostgreSQL**입니다. 로컬은 PostgreSQL 17, 스테이징은 Supaba
 | `id` | text · PK | 원본 기준 자료 ID. 예를 들어 `wsc-33` |
 | `kind` | text | `orthodox`(정통 교리) 또는 `heresy`(이단 사례) |
 | `text` | text | 임베딩에 사용한 교리 원문 또는 사례의 주장과 키워드 |
-| `metadata` | jsonb | 출처, 교리 분류, 관련 성경 구절, 검증 여부 등 원본 자료 정보. 사례에는 의도·반증도 포함 |
+| `metadata` | jsonb | 원본 자료의 정보. 교리 분류, 성경 구절, 인용 목록(`citations`), 사람의 검수 여부(`verified`)를 저장 |
 | `embedding` | vector(1024) | Voyage로 만든 텍스트 임베딩 |
 | `active` | boolean | 판별 검색에 포함할지 여부. 원본에서 빠진 자료는 이전 결과의 근거를 보존하며 비활성화 |
+
+`metadata.citations`의 각 항목은 자료 유형(`role`), 문서명·위치(`label`), 원문 링크(`url`), 인용 범위(`note`)를 담습니다. 예를 들어 회개 사례 한 행에는 예장통합 제77회 총회의 평가와 기쁜소식선교회의 설명이 각각 들어갑니다. [회개 사례 데이터](../data/heresy/guwonpa.yaml)
+
+`metadata.verified`는 사람이 자료 전체를 검수했는지를 표시합니다. 검색에는 `active`를 사용하므로 적재된 미검수 자료도 검색될 수 있습니다.

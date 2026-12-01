@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.reference import Topic, Verdict
+from app.schemas.reference import Citation, Topic, Verdict
 
 # "02:15" 또는 "1:02:15"
 TIME_PATTERN = r"^(\d+:)?[0-5]?\d:[0-5]\d$"
@@ -47,6 +47,8 @@ class Reference(BaseModel):
     kind: Literal["orthodox", "heresy"]
     label: str  # 화면 표시용 출처 (예: 웨스트민스터 소요리문답 제33문)
     excerpt: str
+    citations: list[Citation] = Field(default_factory=list)
+    verified: bool = False
 
 
 class Finding(BaseModel):

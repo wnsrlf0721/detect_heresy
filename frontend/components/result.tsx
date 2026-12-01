@@ -166,7 +166,7 @@ export function FindingCard({
           <p>{finding.orthodox_refutation}</p>
         </Column>
         <Column title="이단의 원래 의도" className="border-red-200 bg-red-50/50">
-          <p>{finding.heresy_intent ?? "특정 단체의 교리와 연결할 근거가 없습니다."}</p>
+          <p>{finding.heresy_intent ?? "참고 자료에서 의도를 확인하기 어렵습니다."}</p>
         </Column>
       </div>
 
@@ -195,6 +195,23 @@ export function FindingCard({
                   {reference.kind === "orthodox" ? "정통 교리" : "이단 사례"} · {reference.label}
                 </span>
                 <p className="mt-1 leading-6 text-zinc-700">{reference.excerpt}</p>
+                {reference.citations && reference.citations.length > 0 && (
+                  <>
+                    <p className="mt-3 text-xs text-zinc-600">
+                      {reference.verified ? "검수 완료" : "자료 검수 전"}
+                    </p>
+                    <ul className="mt-1 space-y-2">
+                      {reference.citations.map((citation) => (
+                        <li key={citation.label}>
+                          <a className="text-sm text-blue-700 underline" href={citation.url} target="_blank" rel="noreferrer">
+                            {citation.role} · {citation.label}
+                          </a>
+                          <p className="text-xs leading-5 text-zinc-600">{citation.note}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
               </li>
             ))}
           </ul>

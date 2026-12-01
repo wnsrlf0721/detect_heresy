@@ -17,6 +17,13 @@ export interface Reference {
   kind: "orthodox" | "heresy";
   label: string;
   excerpt: string;
+  citations?: {
+    role: "교리 문헌" | "교단 평가" | "당사자 설명";
+    label: string;
+    url: string;
+    note: string;
+  }[];
+  verified?: boolean;
 }
 
 export interface Finding {

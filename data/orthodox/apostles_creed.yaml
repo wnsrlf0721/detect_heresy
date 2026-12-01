@@ -4,6 +4,11 @@
   section: 성부
   topic: trinity
   text: 전능하사 천지를 만드신 하나님 아버지를 내가 믿사오며,
+  citations:
+    - role: 교리 문헌
+      label: 예장통합 총회헌법 제1편 · 사도신경(2007년 개정) · 성부
+      url: https://pck.or.kr/law.php?sca=%EC%A0%9C1%ED%8E%B8
+      note: 이 항목은 전통 번역을 싣고 있다. 해당 고백의 내용을 대조할 수 있는 2007년 공포 본문이다.
   verified: false
 
 - id: apostles-creed-2
@@ -15,6 +20,11 @@
     본디오 빌라도에게 고난을 받으사, 십자가에 못 박혀 죽으시고, 장사한 지 사흘 만에 죽은 자 가운데서
     다시 살아나시며, 하늘에 오르사, 전능하신 하나님 우편에 앉아 계시다가, 저리로서 산 자와 죽은 자를
     심판하러 오시리라.
+  citations:
+    - role: 교리 문헌
+      label: 예장통합 총회헌법 제1편 · 사도신경(2007년 개정) · 성자
+      url: https://pck.or.kr/law.php?sca=%EC%A0%9C1%ED%8E%B8
+      note: 이 항목은 전통 번역을 싣고 있다. 해당 고백의 내용을 대조할 수 있는 2007년 공포 본문이다.
   verified: false
 
 - id: apostles-creed-3
@@ -24,4 +34,9 @@
   text: >-
     성령을 믿사오며, 거룩한 공회와, 성도가 서로 교통하는 것과, 죄를 사하여 주시는 것과,
     몸이 다시 사는 것과, 영원히 사는 것을 믿사옵나이다.
+  citations:
+    - role: 교리 문헌
+      label: 예장통합 총회헌법 제1편 · 사도신경(2007년 개정) · 성령·교회·종말
+      url: https://pck.or.kr/law.php?sca=%EC%A0%9C1%ED%8E%B8
+      note: 이 항목은 전통 번역을 싣고 있다. 해당 고백의 내용을 대조할 수 있는 2007년 공포 본문이다.
   verified: false

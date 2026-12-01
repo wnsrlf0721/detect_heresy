@@ -6,7 +6,7 @@
 
 ## 배포 파일
 
-Render가 추적하는 브랜치는 `codex/render-supabase-staging`입니다. [Blueprint](https://github.com/wnsrlf0721/detect_heresy/blob/codex/render-supabase-staging/render.yaml) · [Dockerfile.render](https://github.com/wnsrlf0721/detect_heresy/blob/codex/render-supabase-staging/Dockerfile.render) · [시작 스크립트](https://github.com/wnsrlf0721/detect_heresy/blob/codex/render-supabase-staging/docker/start-render.sh)
+배포 파일은 `main`에 포함되어 있습니다. 현재 Render 서비스가 추적하는 브랜치는 `codex/render-supabase-staging`이고 자동 배포는 꺼져 있습니다. 사이트에 새 코드를 적용할 때는 배포할 변경이 해당 브랜치에 포함됐는지 확인하고 수동 배포합니다. [Blueprint](../render.yaml) · [Dockerfile.render](../Dockerfile.render) · [시작 스크립트](../docker/start-render.sh)
 
 | 설정 | 값 |
 | --- | --- |
@@ -42,7 +42,15 @@ cd backend
 uv run --locked --no-dev python -m scripts.ingest
 ```
 
-명령이 출력하는 적재 건수를 확인하고, [DB 문서의 조회](DATABASE.md#supabase-스테이징)로 `chunks`의 활성 행이 있는지 확인합니다. `scripts.ingest`는 같은 ID를 갱신하고 YAML에서 빠진 자료는 비활성화합니다. 이전 분석이 참조하는 행은 보존됩니다.
+명령이 출력하는 적재 건수를 확인하고, Supabase SQL Editor에서 `SELECT count(*) FROM public.chunks WHERE active;`로 검색 가능한 자료 수를 확인합니다. `scripts.ingest`는 같은 ID를 갱신하고 YAML에서 빠진 자료는 비활성화합니다. 이전 분석이 참조하는 행은 보존됩니다.
+
+## 2026년 12월 1일 저장소 변경 내역
+
+1. Render 한 서비스와 Supabase를 사용하는 스테이징 배포 파일을 `main`에 반영했습니다.
+2. 배포·분석·DB 관계도와 테이블별 설명을 정리했습니다. [문서 PR #1](https://github.com/wnsrlf0721/detect_heresy/pull/1)
+3. 교리 13건과 사례 8건에 인용 근거 27개를 붙이고 분석 결과에서 출처별 원문을 열 수 있게 했습니다. 21건 모두 사람의 검수 전이며, 적재 스크립트는 미검수 자료도 포함합니다. [근거 자료 PR #2](https://github.com/wnsrlf0721/detect_heresy/pull/2)
+
+이 병합은 저장소에 적용한 변경입니다. 서비스 재배포와 Supabase 기준 자료 적재는 별도 작업입니다.
 
 ## 검증과 현재 상태
 

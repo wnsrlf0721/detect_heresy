@@ -52,11 +52,15 @@ def test_create_then_get_analysis(make_client, caplog):
         "topic": "christology",
         "reason": "이유",
         "orthodox_refutation": "반증",
-        "heresy_intent": "의도",
+        "heresy_intent": None,
         "scripture": ["요 14:26"],
         "references": None,
     }
-    assert body["result"]["findings"][0]["references"][0]["id"] == "scj-promised-pastor"
+    reference = body["result"]["findings"][0]["references"][0]
+    assert reference["id"] == "scj-promised-pastor"
+    assert reference["verified"] is False
+    assert {c["role"] for c in reference["citations"]} == {"교단 평가", "당사자 설명"}
+    assert all(c["url"].startswith("https://") and c["note"] for c in reference["citations"])
     assert body["log"][-1] == "판별을 마쳤습니다. 의심 발언 1건, 종합 의심 지수 80점(위험)."
     assert f"text_analysis.result_saved analysis_id={body['id']} verdict=danger score=80 findings=1" in caplog.text
     assert TEXT not in caplog.text

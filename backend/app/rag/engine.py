@@ -16,7 +16,7 @@ from app.schemas.reference import Chunk, Verdict
 from app.timing import measure, submit_timed
 
 # 판별 결과가 달라지는 코드 변경을 하면 올린다. 저장된 영상 분석을 다시 쓰지 않게 된다(app/rag/version.py).
-ENGINE_REVISION = 2
+ENGINE_REVISION = 3
 
 # app/prompts/analyze_system.md 의 점수 기준과 같은 값이어야 한다.
 CAUTION_MIN = 30
@@ -58,8 +58,13 @@ def reference_for(chunk: Chunk) -> Reference:
     """기준 데이터 청크를 화면에 보이는 근거 형태로 바꾼다. 저장된 적발을 다시 읽을 때도 쓴다."""
     m = chunk.metadata
     if chunk.kind == "orthodox":
-        return Reference(id=chunk.id, kind="orthodox", label=f"{m['source']} {m['section']}", excerpt=m["text"])
-    return Reference(id=chunk.id, kind="heresy", label=f"{m['group']} 교리 사례", excerpt=m["claim"])
+        label, excerpt = f"{m['source']} {m['section']}", m["text"]
+    else:
+        label, excerpt = f"{m['group']} 교리 사례", m["claim"]
+    return Reference(
+        id=chunk.id, kind=chunk.kind, label=label, excerpt=excerpt,
+        citations=m.get("citations", []), verified=m.get("verified", False),
+    )
 
 
 def _same_speech(a: Finding, b: Finding) -> bool:
@@ -143,6 +148,11 @@ class AnalysisEngine:
         if raw.score < CAUTION_MIN or not 0 <= raw.segment_index < len(targets):
             return None
         segment = targets[raw.segment_index].segment
+        cited = [refs[i] for i in dict.fromkeys(raw.reference_ids) if i in refs]
+        has_intent = any(
+            c.kind == "heresy" and c.metadata.get("group") == raw.group and c.metadata.get("intent")
+            for c in cited
+        )
         return Finding(
             segment_index=targets[raw.segment_index].index,
             time=segment.time,
@@ -154,10 +164,10 @@ class AnalysisEngine:
             topic=raw.topic,
             reason=raw.reason,
             orthodox_refutation=raw.orthodox_refutation,
-            heresy_intent=raw.heresy_intent,
+            heresy_intent=raw.heresy_intent if has_intent else None,
             scripture=raw.scripture,
             # 검색되지 않은 id 는 버려서, 실재하는 기준 데이터만 근거로 표시되게 한다.
-            references=[reference_for(refs[i]) for i in dict.fromkeys(raw.reference_ids) if i in refs],
+            references=[reference_for(chunk) for chunk in cited],
         )
 
     def _analyze_batch(
