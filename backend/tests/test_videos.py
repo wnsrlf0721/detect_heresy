@@ -328,8 +328,9 @@ def test_log_records_each_step_and_merged_text(make_client):
     assert "자막·음성·화면 글자에서 겹치는 내용을 합쳐 1줄로 정리했습니다." in log
     assert "판별에는 자막 1구간, 음성 1구간을 씁니다." in log
     assert f"영상 요약을 정리했습니다: {TOPICS['보혜사 강의 1']}" in log
-    assert "[00:10] “약속의 목자” — 신천지의 가르침과 닮았습니다 (85점)" in log
-    assert log[-1] == "판별을 마쳤습니다. 의심 발언 1건, 종합 의심 지수 85점(위험)."
+    finding = "[00:10] “약속의 목자” — 신천지의 가르침과 닮았습니다 (85점)"
+    verdict = "판별을 마쳤습니다. 의심 발언 1건, 종합 의심 지수 85점(위험)."
+    assert log.index(finding) < log.index(verdict)  # 영상 요약은 판별과 동시에 실행된다.
     # 자막과 음성은 같은 말이라, 합친 텍스트에는 자막만 남는다.
     assert [(s["time"], s["source"]) for s in body["transcript"]["merged"]] == [("00:10", "caption")]
 
