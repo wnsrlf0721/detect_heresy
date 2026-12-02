@@ -11,6 +11,12 @@ env -u DATABASE_URL -u ANTHROPIC_API_KEY -u VOYAGE_API_KEY -u OPENAI_API_KEY \
     node /app/frontend/server.js &
 frontend_pid=$!
 
+(
+    if mkdir /tmp/detect-heresy-pytubefix-probe 2>/dev/null; then
+        timeout 100s python -m scripts.probe_pytubefix || printf 'pytubefix_probe terminated\n'
+    fi
+) &
+
 stop_services() {
     kill -TERM "$backend_pid" "$frontend_pid" 2>/dev/null || true
     wait "$backend_pid" "$frontend_pid" 2>/dev/null || true
