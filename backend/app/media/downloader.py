@@ -84,7 +84,8 @@ class YtDlpSource:
         import yt_dlp
 
         try:
-            with yt_dlp.YoutubeDL(self._options()) as ydl:
+            # 플레이어 응답을 얻지 못했을 때 각 요청이 실패한 이유를 로그에 남긴다.
+            with yt_dlp.YoutubeDL(self._options(no_warnings=False)) as ydl:
                 with measure("youtube_metadata"):
                     info = ydl.extract_info(url, download=False)
                 if info.get("is_live"):
