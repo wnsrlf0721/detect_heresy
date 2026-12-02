@@ -3,6 +3,8 @@ set -euo pipefail
 
 export PORT="${PORT:-10000}"
 
+python -m scripts.ingest --if-empty
+
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log &
 backend_pid=$!
 env -u DATABASE_URL -u ANTHROPIC_API_KEY -u VOYAGE_API_KEY -u OPENAI_API_KEY \

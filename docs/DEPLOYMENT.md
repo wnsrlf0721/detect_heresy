@@ -6,7 +6,7 @@
 
 ## 배포 파일
 
-배포 파일은 `main`에 포함되어 있습니다. 현재 Render 서비스가 추적하는 브랜치는 `codex/render-supabase-staging`이고 자동 배포는 꺼져 있습니다. 사이트에 새 코드를 적용할 때는 배포할 변경이 해당 브랜치에 포함됐는지 확인하고 수동 배포합니다. [Blueprint](../render.yaml) · [Dockerfile.render](../Dockerfile.render) · [시작 스크립트](../docker/start-render.sh)
+배포 파일은 `main`에 포함되어 있습니다. Blueprint의 배포 브랜치는 `main`이며 자동 배포는 꺼져 있습니다. 기존 서비스는 Render에서도 추적 브랜치를 `main`으로 맞춥니다. 사이트에 새 코드를 적용할 때는 배포할 변경이 해당 브랜치에 포함됐는지 확인하고 수동 배포합니다. [Blueprint](../render.yaml) · [Dockerfile.render](../Dockerfile.render) · [시작 스크립트](../docker/start-render.sh)
 
 | 설정 | 값 |
 | --- | --- |
@@ -33,7 +33,7 @@
 
 ## 기준 자료 적재
 
-FastAPI가 시작할 때 Supabase에 `vector` 확장과 테이블을 초기화합니다. 새 DB를 사용하거나 `data/`의 교리 자료를 갱신했을 때는 기준 자료 청크와 임베딩을 따로 적재합니다. Render Free 서비스에는 Shell과 one-off job이 제공되지 않으므로 로컬에서 실행합니다. [Render 무료 인스턴스 제한](https://render.com/docs/free)
+FastAPI가 시작할 때 Supabase에 `vector` 확장과 테이블을 초기화합니다. Render 시작 스크립트는 `chunks`가 비어 있으면 Voyage로 기준 자료를 임베딩해 적재합니다. 행이 하나라도 있으면 초기 적재를 건너뜁니다. 이후 YAML을 갱신할 때는 아래 명령으로 다시 적재합니다. Render Free 서비스에는 Shell과 one-off job이 제공되지 않으므로 로컬에서 실행합니다. [Render 무료 인스턴스 제한](https://render.com/docs/free)
 
 같은 셸에서 Supabase의 `DATABASE_URL`과 `VOYAGE_API_KEY`를 환경 변수로 설정하고 저장소 루트에서 실행합니다. 이 명령은 Voyage API를 호출합니다.
 

@@ -19,6 +19,7 @@ from app.schemas.analysis import AnalysisResult, Finding, JobStatus, Reference, 
 from app.schemas.reference import Chunk
 from app.schemas.transcript import TranscriptResult
 from app.schemas.video import VideoResponse, VideoTopic
+from scripts import ingest
 
 @pytest.fixture
 def database_url():
@@ -230,3 +231,19 @@ def test_video_analysis_roundtrip(database_url):
     assert related[0].similarity == pytest.approx(0.707, abs=0.001)
     assert repository.related(a.id, 0.9, 5) == []
     assert repository.related(stuck.id, 0.0, 5) == []  # 주제 임베딩이 없으면 찾지 않는다
+
+def test_initial_ingest_skips_paid_embeddings_on_second_start(database_url, monkeypatch):
+    from unittest.mock import Mock
+
+    settings = get_settings().model_copy(update={"database_url": database_url})
+    monkeypatch.setattr(ingest, "get_settings", lambda: settings)
+    embedder = Mock()
+    embedder.embed.side_effect = lambda texts, kind: [_vector(0) for _ in texts]
+    monkeypatch.setattr(ingest, "VoyageEmbedder", lambda *args: embedder)
+
+    ingest.ingest(only_if_empty=True)
+    ingest.ingest(only_if_empty=True)
+
+    embedder.embed.assert_called_once()
+    with psycopg.connect(database_url) as conn:
+        assert conn.execute("SELECT count(*) FROM chunks WHERE active").fetchone()[0] == len(embedder.embed.call_args.args[0])

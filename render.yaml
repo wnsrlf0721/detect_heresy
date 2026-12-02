@@ -1,6 +1,7 @@
 services:
   - type: web
     name: detect-heresy-supabase-staging
+    branch: main
     runtime: docker
     plan: free
     region: singapore

@@ -21,7 +21,7 @@
 <rect x="44" y="162" width="281" height="100" rx="16" fill="#EEF5FF" stroke="#B8CFF0" stroke-width="1.5"/>
 <rect x="58" y="179" width="4" height="24" rx="2" fill="#2D62AD" stroke="none" stroke-width="1.5"/>
 <text x="72" y="198" fill="#17263B" font-family="Noto Sans CJK KR, Noto Sans KR, Arial, sans-serif" font-size="21" font-weight="700" text-anchor="start">GitHub</text>
-<text x="72" y="223" fill="#43556D" font-family="Noto Sans CJK KR, Noto Sans KR, Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start">codex/render-supabase-staging</text>
+<text x="72" y="223" fill="#43556D" font-family="Noto Sans CJK KR, Noto Sans KR, Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start">main</text>
 <text x="72" y="247" fill="#43556D" font-family="Noto Sans CJK KR, Noto Sans KR, Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start">Blueprint와 Dockerfile</text>
 <rect x="44" y="294" width="281" height="100" rx="16" fill="#EEF5FF" stroke="#B8CFF0" stroke-width="1.5"/>
 <rect x="58" y="311" width="4" height="24" rx="2" fill="#2D62AD" stroke="none" stroke-width="1.5"/>

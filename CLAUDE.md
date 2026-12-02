@@ -76,7 +76,7 @@
 ## 실행 환경과 배포
 
 - 로컬 Compose는 Next.js, FastAPI, PostgreSQL 17 및 pgvector를 실행한다.
-- 스테이징의 Render Free Web Service는 `codex/render-supabase-staging` 브랜치에서 Next.js와 FastAPI를 한 컨테이너로 빌드한다. Next.js가 `/api`를 `127.0.0.1:8000`으로 전달하고 FastAPI가 Supabase에 연결한다.
+- 스테이징의 Render Free Web Service는 `main` 브랜치에서 Next.js와 FastAPI를 한 컨테이너로 빌드한다. Next.js가 `/api`를 `127.0.0.1:8000`으로 전달하고 FastAPI가 Supabase에 연결한다.
 - 시작 시 DB 스키마를 초기화한다. 새 데이터베이스 또는 교리 자료 변경에는 `scripts.ingest`를 별도로 실행한다. [배포와 기준 자료 적재](docs/DEPLOYMENT.md)
 
 ## 결과 화면 요구사항
