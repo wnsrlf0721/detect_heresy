@@ -31,7 +31,6 @@ ENV PATH="/app/backend/.venv/bin:$PATH" \
 
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --locked --no-dev --no-cache
-RUN uv pip install --python /app/backend/.venv/bin/python --no-cache pytubefix==11.4.0
 COPY backend/app ./app
 COPY backend/scripts ./scripts
 COPY data /app/data
