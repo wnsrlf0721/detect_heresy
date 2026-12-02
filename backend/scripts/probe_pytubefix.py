@@ -23,6 +23,14 @@ def report_failure(video_id, stage, error):
 def probe(video_id):
     try:
         video = YouTube(f"https://www.youtube.com/watch?v={video_id}")
+        response = video.vid_info
+        status = response.get("playabilityStatus", {}).get("status", "missing")
+        print(f"pytubefix_probe video={video_id} stage=player_response outcome=received status={status}")
+    except Exception as error:
+        report_failure(video_id, "player_response", error)
+        return
+
+    try:
         streams = video.streams
         print(f"pytubefix_probe video={video_id} stage=metadata outcome=ok duration_s={video.length}")
     except Exception as error:
@@ -54,7 +62,7 @@ def probe(video_id):
 
 def main():
     logging.getLogger("pytubefix").setLevel(logging.CRITICAL)
-    socket.setdefaulttimeout(8)
+    socket.setdefaulttimeout(20)
     print(f"pytubefix_probe started version={version('pytubefix')}")
     with psycopg.connect(get_settings().database_url) as conn:
         videos = conn.execute(
