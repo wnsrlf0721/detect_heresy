@@ -271,3 +271,95 @@ test("bridge.js activates on Detect Heresy app, handles ping and extract-video w
   assert.equal(resultMsg.extracted.caption_kind, "auto");
   assert.equal(resultMsg.extracted.captions.length, 1);
 });
+
+test("captureSampledFrames captures frames without calling requestAnimationFrame (inactive tab safe)", async () => {
+  const vm = require("node:vm");
+  const parserCode = fs.readFileSync(path.join(__dirname, "..", "caption-parser.js"), "utf8");
+  const captureCode = fs.readFileSync(path.join(__dirname, "..", "frame-capture.js"), "utf8");
+
+  let drawCount = 0;
+  let playCalled = false;
+  let pauseCalled = false;
+  let currentTime = 2;
+  const listeners = new Map();
+
+  const video = {
+    readyState: 4,
+    videoWidth: 1280,
+    videoHeight: 720,
+    duration: 120,
+    muted: false,
+    get currentTime() {
+      return currentTime;
+    },
+    set currentTime(val) {
+      currentTime = val;
+      const fns = listeners.get("seeked") ?? [];
+      listeners.delete("seeked");
+      queueMicrotask(() => fns.forEach((fn) => fn()));
+    },
+    play: () => {
+      playCalled = true;
+      return Promise.resolve();
+    },
+    pause: () => {
+      pauseCalled = true;
+    },
+    closest: () => null,
+    addEventListener: (event, fn) => {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+    },
+    removeEventListener: (event, fn) => {
+      const list = listeners.get(event) ?? [];
+      listeners.set(event, list.filter((f) => f !== fn));
+    },
+  };
+
+  const sandbox = {
+    Uint8Array,
+    Math,
+    Number,
+    Date,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: () => {
+      throw new Error("requestAnimationFrame must not be called in inactive background tabs");
+    },
+    document: {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          drawImage: () => {
+            drawCount += 1;
+          },
+          getImageData: (_x, _y, w, h) => {
+            const data = new Uint8ClampedArray(w * h * 4);
+            // 매 시크 시각마다 픽셀 패턴을 다르게 만들어 중복 제거를 통과시킨다.
+            for (let i = 0; i < data.length; i += 4) {
+              const v = ((i / 4) % 2 === 0 ? 20 : 200) + (Math.floor(currentTime) % 40);
+              data[i] = v;
+              data[i + 1] = v;
+              data[i + 2] = v;
+              data[i + 3] = 255;
+            }
+            return { data };
+          },
+        }),
+        toDataURL: () => "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+      }),
+    },
+  };
+
+  vm.runInNewContext(parserCode + "\n" + captureCode, sandbox);
+  const result = await sandbox.captureSampledFrames(video, { duration: 120, dense: false, maxFrames: 4, timeoutMs: 5000 });
+  assert.equal(playCalled, true);
+  assert.equal(pauseCalled, true);
+  assert.equal(result.warnings.length, 0);
+  assert.ok(result.frames.length >= 2 && result.frames.length <= 4);
+  assert.ok(drawCount >= 4);
+  assert.equal(result.frames[0].time, "00:02");
+});

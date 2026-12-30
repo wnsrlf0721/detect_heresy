@@ -296,6 +296,21 @@ def test_default_video_extraction_mode_is_client():
     assert Settings(_env_file=None).video_extraction_mode == "client"
 
 
+def test_unhandled_analysis_error_returns_structured_503():
+    from app.api.deps import get_engine
+
+    def broken_engine():
+        raise AnalysisError("VOYAGE_API_KEY 가 설정되지 않았습니다.")
+
+    app.dependency_overrides[get_engine] = broken_engine
+    try:
+        response = TestClient(app, raise_server_exceptions=False).post("/videos", json={"url": VIDEO_A})
+        assert response.status_code == 503
+        assert "VOYAGE_API_KEY" in response.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_client_extraction_force_reextracts_and_replaces_cached_result(make_client):
     client = make_client()
     payload = {

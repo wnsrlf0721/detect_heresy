@@ -62,6 +62,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           duration: message.duration,
           dense: Boolean(message.dense),
           maxFrames: message.maxFrames,
+          timeoutMs: message.timeoutMs,
         });
         sendResponse({ ok: true, frames: result.frames, warnings: result.warnings });
       } catch (error) {

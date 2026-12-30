@@ -106,6 +106,9 @@ function _sleep(ms) {
 }
 
 function _seekTo(video, seconds, timeoutMs = 3000) {
+  if (Math.abs((video.currentTime || 0) - seconds) < 0.05 && video.readyState >= 2) {
+    return Promise.resolve(true);
+  }
   return new Promise((resolve) => {
     let done = false;
     const finish = (ok) => {
@@ -126,29 +129,49 @@ function _seekTo(video, seconds, timeoutMs = 3000) {
   });
 }
 
+async function _waitForFrameReady(video, timeoutMs = 600) {
+  if (video.readyState >= 2 && video.videoWidth > 0) return true;
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    await _sleep(80);
+    if (video.readyState >= 2 && video.videoWidth > 0) return true;
+  }
+  return video.readyState >= 2 && video.videoWidth > 0;
+}
+
 async function captureSampledFrames(
   video,
-  { duration = 0, dense = false, maxFrames = dense ? 20 : 12, timeoutMs = 25_000 } = {},
+  { duration = 0, dense = false, maxFrames = dense ? 16 : 8, timeoutMs = dense ? 20_000 : 15_000 } = {},
 ) {
   if (!video) {
     return { frames: [], warnings: ["영상 플레이어를 찾지 못해 화면 글자 캡처를 건너뛰었습니다."] };
   }
   const deadline = Date.now() + timeoutMs;
-  const adWaitDeadline = Math.min(deadline, Date.now() + 6000);
+  const readyDeadline = Math.min(deadline, Date.now() + 6000);
 
-  while (Date.now() < adWaitDeadline) {
-    const adShowing = Boolean(video.closest(".ad-showing"));
+  // 비활성 백그라운드 탭에서는 유튜브가 자동 재생을 미루어 readyState 가 0~1 에 머물 수 있어 음소거로 버퍼링을 시작한다.
+  video.muted = true;
+  try {
+    const playAttempt = video.play();
+    if (playAttempt && typeof playAttempt.catch === "function") playAttempt.catch(() => {});
+  } catch {
+    // 자동 재생이 막혀도 시크로 프레임을 로드할 수 있다.
+  }
+
+  while (Date.now() < readyDeadline) {
+    const adShowing = Boolean(video.closest?.(".ad-showing"));
     if (!adShowing && video.readyState >= 2 && video.videoWidth > 0) break;
     await _sleep(250);
   }
-  if (video.closest(".ad-showing")) {
+  if (video.closest?.(".ad-showing")) {
+    video.pause();
     return { frames: [], warnings: ["광고 재생 중이라 화면 프레임 캡처를 건너뛰었습니다."] };
   }
   if (video.readyState < 2 || !video.videoWidth) {
+    video.pause();
     return { frames: [], warnings: ["영상 화면이 준비되지 않아 화면 프레임 캡처를 건너뛰었습니다."] };
   }
 
-  video.muted = true;
   video.pause();
 
   const effectiveDuration =
@@ -159,9 +182,11 @@ async function captureSampledFrames(
 
   for (const targetTime of times) {
     if (Date.now() >= deadline) break;
-    const seeked = await _seekTo(video, targetTime, Math.min(3000, Math.max(500, deadline - Date.now())));
+    const remaining = Math.max(500, deadline - Date.now());
+    const seeked = await _seekTo(video, targetTime, Math.min(2500, remaining));
     if (!seeked) continue;
-    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    // 비활성 탭에서는 requestAnimationFrame 이 멈추므로 사용하지 않고 디코딩 준비만 짧게 확인한다.
+    await _waitForFrameReady(video, Math.min(500, Math.max(100, deadline - Date.now())));
     const captured = captureSingleFrame(video, lastThumb, targetTime);
     if (captured) {
       frames.push(captured.frame);

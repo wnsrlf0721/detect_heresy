@@ -141,7 +141,7 @@ async function fetchCaptions(playerResponse) {
   };
 }
 
-function waitForTabComplete(tabId, timeoutMs = 15_000) {
+function waitForTabComplete(tabId, timeoutMs = 10_000) {
   return new Promise((resolve, reject) => {
     let finished = false;
     const finish = (fn, value) => {
@@ -161,15 +161,36 @@ function waitForTabComplete(tabId, timeoutMs = 15_000) {
     const timer = setTimeout(() => finish(resolve, false), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
+    chrome.tabs.get(tabId).then(
+      (tab) => {
+        if (tab?.status === "complete") finish(resolve, true);
+      },
+      () => {},
+    );
   });
 }
 
-async function sendTabMessageWithRetry(tabId, payload, attempts = 8) {
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function sendTabMessageWithRetry(tabId, payload, attempts = 8, totalTimeoutMs = 25_000) {
+  const deadline = Date.now() + totalTimeoutMs;
   for (let i = 0; i < attempts; i += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("화면 캡처 응답 시간이 지났습니다.");
     try {
-      return await chrome.tabs.sendMessage(tabId, payload);
+      return await withTimeout(
+        chrome.tabs.sendMessage(tabId, payload),
+        remaining,
+        "화면 캡처 응답 시간이 지났습니다.",
+      );
     } catch (error) {
-      if (i === attempts - 1) throw error;
+      if (i === attempts - 1 || Date.now() >= deadline) throw error;
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
   }
@@ -204,14 +225,21 @@ async function captureFramesInBackgroundTab(
     }
 
     const effectiveDense = liveCaptions ? false : dense;
-    const effectiveMaxFrames = liveCaptions ? 12 : maxFrames;
+    const effectiveMaxFrames = liveCaptions ? 8 : maxFrames;
     const effectiveDuration = liveMetadata?.duration || duration;
-    const response = await sendTabMessageWithRetry(tab.id, {
-      type: "capture-frames",
-      duration: effectiveDuration,
-      dense: effectiveDense,
-      maxFrames: effectiveMaxFrames,
-    });
+    const captureBudgetMs = effectiveDense ? 20_000 : 15_000;
+    const response = await sendTabMessageWithRetry(
+      tab.id,
+      {
+        type: "capture-frames",
+        duration: effectiveDuration,
+        dense: effectiveDense,
+        maxFrames: effectiveMaxFrames,
+        timeoutMs: captureBudgetMs,
+      },
+      8,
+      captureBudgetMs + 6000,
+    );
     return {
       frames: Array.isArray(response?.frames) ? response.frames : [],
       warnings: Array.isArray(response?.warnings) ? response.warnings : [],
@@ -275,7 +303,7 @@ async function extractVideoData(
     const captured = await captureFramesInBackgroundTab(videoId, {
       duration: metadata.duration,
       dense,
-      maxFrames: dense ? 20 : 12,
+      maxFrames: dense ? 16 : 8,
       retryCaptions: captionData.captions.length === 0,
     });
     if (captured.liveMetadata) {
