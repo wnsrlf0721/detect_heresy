@@ -27,7 +27,12 @@ class Settings(BaseSettings):
     voyage_api_key: str | None = None
     embedding_model: str = "voyage-4"  # 1024차원. 바꾸면 db/schema.sql 의 vector 차원도 맞춘다.
 
-    # 영상 → 텍스트 추출. 기본은 API이고, GPU가 있는 컴퓨터에서는 backend 를 "local" 로 바꿔 직접 돌릴 수 있다.
+    # 영상 → 텍스트 추출 방식.
+    # client: Chrome 확장 프로그램이 브라우저에서 추출한 자막·화면을 받는다(클라우드 기본값, yt-dlp 미사용).
+    # server: 서버가 yt-dlp 로 직접 내려받아 추출한다(로컬 워커 / --extra local 환경용).
+    video_extraction_mode: Literal["client", "server"] = "client"
+
+    # 서버 직접 추출(server 모드) 설정. GPU가 있는 컴퓨터에서는 backend 를 "local" 로 바꿔 직접 돌릴 수 있다.
     # local 은 `uv sync --extra local` 로 패키지를 설치해야 한다.
     stt_backend: Literal["openai", "local"] = "openai"
     openai_api_key: str | None = None

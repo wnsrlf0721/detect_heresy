@@ -66,6 +66,23 @@ export interface TranscriptResult {
 }
 
 export type VideoSource = "caption" | "stt" | "ocr";
+export type CaptionKind = "manual" | "auto" | "none";
+
+export interface CapturedFrame {
+  time: string;
+  image_base64: string;
+}
+
+export interface ClientExtraction {
+  title: string;
+  duration: number;
+  caption_kind: CaptionKind;
+  captions: Segment[];
+  frames: CapturedFrame[];
+  warnings: string[];
+}
+
+export const EXTRACTION_REQUIRED_STATUS = 428;
 
 export interface VideoTopic {
   title: string;
@@ -146,9 +163,10 @@ export function getAnalysis(id: string): Promise<AnalysisResponse> {
   return request(`/analyses/${id}`);
 }
 
-/** 영상 분석. 같은 영상·출처의 저장된 분석이 있으면 done 으로 바로 돌아온다. force 면 처음부터 다시 한다. */
-export function createVideo(url: string, force = false): Promise<VideoResponse> {
-  return request("/videos", { method: "POST", body: JSON.stringify({ url, force }) });
+/** 영상 분석. 저장된 분석이 있으면 done 으로 바로 돌아오고, 새 영상은 extracted 를 함께 보낸다. */
+export function createVideo(url: string, force = false, extracted?: ClientExtraction): Promise<VideoResponse> {
+  const body = extracted ? { url, force, extracted } : { url, force };
+  return request("/videos", { method: "POST", body: JSON.stringify(body) });
 }
 
 export function getVideo(id: string, signal?: AbortSignal): Promise<VideoResponse> {
@@ -173,9 +191,17 @@ export function toSeconds(time: string | null): number | null {
 export function youtubeId(url: string): string | null {
   try {
     const parsed = new URL(url);
-    if (parsed.hostname === "youtu.be") return parsed.pathname.slice(1) || null;
-    if (parsed.pathname.startsWith("/shorts/")) return parsed.pathname.split("/")[2] || null;
-    return parsed.searchParams.get("v");
+    if (parsed.hostname === "youtu.be") {
+      return parsed.pathname.replace(/^\/+/, "").split("/")[0] || null;
+    }
+    if (parsed.pathname === "/watch") {
+      return parsed.searchParams.get("v");
+    }
+    const parts = parsed.pathname.replace(/^\/+/, "").split("/");
+    if (parts.length >= 2 && ["shorts", "live", "embed"].includes(parts[0])) {
+      return parts[1] || null;
+    }
+    return null;
   } catch {
     return null;
   }

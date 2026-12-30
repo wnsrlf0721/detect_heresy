@@ -79,7 +79,7 @@ def submit_timed(executor, func, *args):
     return executor.submit(copy_context().run, func, *args)
 
 
-def run_timed_job(kind: str, analysis_id: str, func, *args) -> None:
+def run_timed_job(kind: str, analysis_id: str, func, *args, **kwargs) -> None:
     with job_timing(kind, analysis_id) as timing:
-        if func(*args):
+        if func(*args, **kwargs):
             timing.status = "done"

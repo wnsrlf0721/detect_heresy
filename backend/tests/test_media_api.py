@@ -1,7 +1,6 @@
 """API 기반 추출기(OpenAI 음성 인식, 비전 OCR)를 실제 호출 없이 검증한다."""
 
 import httpx
-import numpy as np
 import pytest
 
 from app.errors import AnalysisError
@@ -79,6 +78,8 @@ class FakeVision:
 
 
 def test_vision_reader_sends_jpegs_and_dedupes_texts(monkeypatch):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
     frame = np.zeros((90, 160, 3), dtype=np.uint8)
     monkeypatch.setattr(ocr, "sample_frames", lambda path, interval: iter([(0.0, frame), (3.0, frame), (6.0, frame)]))
     vision = FakeVision(["요한복음 3장 16절", "요한복음 3장 16절", ""])
@@ -91,7 +92,8 @@ def test_vision_reader_sends_jpegs_and_dedupes_texts(monkeypatch):
 
 
 def test_encode_jpeg_shrinks_large_frames():
-    import cv2
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
 
     small = encode_jpeg(np.zeros((2160, 3840, 3), dtype=np.uint8))
     height, width = cv2.imdecode(np.frombuffer(small, np.uint8), cv2.IMREAD_COLOR).shape[:2]

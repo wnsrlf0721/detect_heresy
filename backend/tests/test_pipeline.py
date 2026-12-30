@@ -45,6 +45,7 @@ OCR = Segment(time="00:03", text="화면", source="ocr")
 
 @pytest.mark.parametrize(("manual", "expected_speech"), [(True, "caption"), (False, "stt")])
 def test_automatic_speech_uses_only_manual_captions_or_audio(monkeypatch, manual, expected_speech):
+    pytest.importorskip("yt_dlp")
     urls = []
     downloads = []
     info = {"duration": 240, "automatic_captions": {"ko": [{"ext": "json3", "url": "automatic"}]}}

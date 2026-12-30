@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.api.deps import (
     get_analysis_version,
     get_engine,
+    get_extraction_mode,
     get_pipeline,
     get_related_min_similarity,
     get_repository,
@@ -85,6 +86,7 @@ def make_client(embedder, store):
         analyzer = FakeAnalyzer(LLMAnalysis(summary="요약", findings=list(findings)))
         writer = FakeTopicWriter(topic_fail)
         repository = InMemoryRepository()
+        app.dependency_overrides[get_extraction_mode] = lambda: "server"
         app.dependency_overrides[get_pipeline] = lambda: TranscriptPipeline(source, FakeStep(stt), FakeStep([]))
         app.dependency_overrides[get_engine] = lambda: AnalysisEngine(embedder, store, analyzer)
         app.dependency_overrides[get_topic_service] = lambda: TopicService(writer, embedder)

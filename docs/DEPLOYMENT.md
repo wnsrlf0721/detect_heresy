@@ -26,10 +26,10 @@
 | --- | --- |
 | `DATABASE_URL` | Supabase PostgreSQL Session pooler 연결 문자열 |
 | `VOYAGE_API_KEY` | 기준 자료 적재와 검색 임베딩 |
-| `ANTHROPIC_API_KEY` | 텍스트 판별, 영상 대주제 요약과 화면 글자 인식 |
-| `OPENAI_API_KEY` | 영상에서 음성 인식이 필요한 경우에 사용 |
+| `ANTHROPIC_API_KEY` | 텍스트 판별, 영상 대주제 요약과 캡처 화면 글자 인식 |
+| `OPENAI_API_KEY` | 선택 사항 (`VIDEO_EXTRACTION_MODE=server`로 서버 직접 음성 인식을 켤 때만 사용) |
 
-접속 문자열과 키는 Render 서비스의 환경 변수에 입력합니다. 시작 스크립트는 이 값을 FastAPI에서 사용하고 Next.js 프로세스에는 전달하지 않습니다. 분석을 시작하는 API는 현재 로그인 없이 요청을 받을 수 있으므로, 스테이징에 실제 과금 키를 쓰는 동안 호출량을 확인하고 공개 운영 전 인증과 사용량 제한을 추가합니다. 브라우저로 공개되는 `NEXT_PUBLIC_*`, GitHub 커밋과 빌드 로그에는 비밀값을 넣지 않습니다.
+Render 기본 배포는 `VIDEO_EXTRACTION_MODE=client`이며 `yt-dlp`·OpenCV 없이 경량 컨테이너로 실행됩니다. 새 영상 추출은 Chrome 확장 프로그램 팝업의 **서버 주소 설정**에 Render 공개 주소를 저장하거나, Render 웹 화면에 접속해 확장 프로그램 브리지를 통해 진행합니다. 접속 문자열과 키는 Render 서비스의 환경 변수에 입력합니다. 시작 스크립트는 이 값을 FastAPI에서 사용하고 Next.js 프로세스에는 전달하지 않습니다. 분석을 시작하는 API는 현재 로그인 없이 요청을 받을 수 있으므로, 스테이징에 실제 과금 키를 쓰는 동안 호출량을 확인하고 공개 운영 전 인증과 사용량 제한을 추가합니다. 브라우저로 공개되는 `NEXT_PUBLIC_*`, GitHub 커밋과 빌드 로그에는 비밀값을 넣지 않습니다.
 
 ## 기준 자료 적재
 

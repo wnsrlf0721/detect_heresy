@@ -7,7 +7,7 @@
 ## 폴더 구조
 - backend/ : FastAPI. AI는 별도 폴더가 아니라 backend/app/rag, backend/app/prompts 모듈이다. 영상 → 텍스트 추출은 backend/app/media 다.
 - frontend/ : Next.js. app/page.tsx 에서 텍스트·영상 분석을 접수하고 상태를 조회한다. app/result/page.tsx 에서 저장된 영상 결과를 연다. API 타입은 frontend/lib/api.ts 에 있고 백엔드 스키마와 손으로 맞춘다.
-- extension/ : Chrome 확장 프로그램. 유튜브 재생을 감지해 영상 분석을 요청한다. 기본 대상은 로컬 웹 앱이다.
+- extension/ : Chrome 확장 프로그램. 유튜브 재생 자동 감지뿐 아니라 웹 페이지의 분석 요청도 브리지(`bridge.js`)로 위임받아 브라우저에서 자막(`json3`/XML)과 `<canvas>` 화면 프레임을 추출해 서버로 보낸다.
 - data/ : 기준 데이터 원문. orthodox/(정통 교리), heresy/(이단 사례), eval/(평가셋) YAML
 - 스키마는 backend/app/schemas/ 의 Pydantic 모델이 기준이다.
 - DB 테이블과 jsonb 칸의 내용은 docs/DATABASE.md 에 정리돼 있다. schema.sql 이나 저장되는 스키마를 바꾸면 함께 고친다.
@@ -16,13 +16,13 @@
 - LLM: Claude (anthropic SDK, 기본 모델 claude-opus-5-5). 호출부는 backend/app/rag/llm.py 한 곳이다.
 - 임베딩: Voyage API (voyage-4, 1024차원). backend/app/rag/embedder.py
 - DB: PostgreSQL + pgvector 하나로 벡터 검색과 분석 결과 저장을 모두 처리한다. ORM 없이 psycopg 로 직접 쿼리한다.
-- AI 작업은 모두 API로 한다. 영상 추출에서 음성은 OpenAI Whisper API(whisper-1, backend/app/media/stt.py), 화면 글자는 Claude 비전(claude-haiku-5-5, 호출부는 llm.py 의 ClaudeVision, 프롬프트는 prompts/ocr_system.md)이다. 다운로드와 자막은 yt-dlp, 프레임 추출은 OpenCV로 하며 ffmpeg 는 쓰지 않는다.
-- 로컬 실행(faster-whisper, EasyOCR)은 GPU를 붙일 때를 위해 남겨 둔 선택 사항이다. `py -m uv sync --extra local` 로 설치하고(venv 를 끈 셸에서) STT_BACKEND / OCR_BACKEND 를 local 로 바꾼다. CPU로는 너무 느려서 기본으로 쓰지 않는다.
+- AI 작업은 모두 API로 한다. 기본 추출 모드(`VIDEO_EXTRACTION_MODE=client`)에서는 서버가 영상을 직접 내려받지 않고 Chrome 확장 프로그램이 브라우저에서 추출한 자막(수동·자동)과 `<canvas>` 캡처 JPEG 프레임을 받아, 화면 글자만 Claude 비전(claude-haiku-5-5, `backend/app/media/client.py`, `prompts/ocr_system.md`)으로 읽는다.
+- 서버 직접 추출(`VIDEO_EXTRACTION_MODE=server`)과 로컬 GPU 실행(`yt-dlp`, `opencv-python-headless`, `numpy`, `faster-whisper`, `EasyOCR`)은 향후 로컬 GPU 워커를 위해 `local` extra로 분리해 두었다. `uv sync --extra local` 로 설치하고 `VIDEO_EXTRACTION_MODE=server`, `STT_BACKEND=local`, `OCR_BACKEND=local` 로 전환한다.
 - 외부 의존(임베딩, 벡터 저장소, LLM, 저장소, 영상 다운로드, STT, OCR)은 Protocol 로 추상화돼 있다. 대부분의 테스트는 가짜 구현을 사용하고, test_pg.py 는 실제 PostgreSQL과 pgvector를 사용한다.
 
 ## API
 - POST /analyses, GET /analyses/{id} : 화면의 텍스트 직접 입력이 쓰는 판별 API. POST 는 pending 으로 바로 응답하고 FastAPI BackgroundTasks 로 처리한다. Celery + Redis 는 아직 쓰지 않는다.
-- POST /videos, GET /videos/{id} : 화면의 영상 분석이 쓰는 API. 추출 → 대주제(영상 요약) 정리와 판별을 한 작업으로 처리한다. 요약은 판별과 동시에 돌려, 판별을 기다리는 동안 화면에 먼저 보인다. 같은 영상 ID·출처·판별 버전(app/rag/version.py)이면 저장된 결과를 cached 로 바로 돌려주고, 버전만 다르면 추출한 텍스트를 재사용해 판별만 다시 한다. force 면 추출부터 다시 한다.
+- POST /videos, GET /videos/{id} : 화면과 확장 프로그램이 쓰는 영상 분석 API. 같은 영상 ID·출처·판별 버전(app/rag/version.py)이면 저장된 결과를 cached 로 바로 돌려주고, 버전만 다르면 저장된 추출 텍스트를 재사용해 판별만 다시 한다. 기본 `client` 모드에서 캐시와 저장된 추출문이 없는 새 영상이 `extracted` 없이 들어오면 HTTP 428을 돌려주며, 웹/확장 프로그램이 브라우저에서 자막·프레임을 추출해 `extracted`와 함께 다시 요청한다. `extracted`가 들어오면 유튜브 oEmbed로 영상 존재 여부를 확인하고(없거나 비공개면 404), 프레임 OCR → 대주제 요약과 판별을 병렬 처리한다. force 면 추출부터 다시 한다.
 - GET /videos/{id}/status : 영상 분석 진행 상태를 가볍게 조회한다. GET /health 는 서비스 상태 확인에 쓴다. Compose와 Render에서는 Next.js가 두 경로를 포함한 FastAPI 요청을 `/api`로 전달한다.
 - GET /videos/preview?url= : 화면이 주소 입력이 멈출 때마다 불러 영상 유무와 미리보기(제목·썸네일·재생 가능 여부)를 보여 준다. 유튜브 oEmbed(API 키 없음, app/media/preview.py)를 쓰며, 잘못된 주소는 422, 없거나 비공개 영상은 404 다. 화면은 이 두 경우 분석 시작을 막는다.
 - 판별 버전은 data/orthodox·heresy YAML, 판별 프롬프트(prompts.ANALYSIS_PROMPT_FILES), 모델 설정, engine.py 의 ENGINE_REVISION 으로 만든다. 판별 결과가 달라지는 엔진 코드 변경을 하면 ENGINE_REVISION 을 올린다.

@@ -1,26 +1,87 @@
 """영상 분석 API(/videos)의 요청·응답 스키마. 추출부터 판별, 대주제 정리까지 한 작업으로 처리한다."""
 
+import base64
+import binascii
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.media import youtube_video_id
-from app.schemas.analysis import AnalysisResult, JobStatus
+from app.schemas.analysis import TIME_PATTERN, AnalysisResult, JobStatus, Segment
 from app.schemas.reference import Verdict
 from app.schemas.transcript import TranscriptResult, check_youtube_url
 
 VideoSource = Literal["caption", "stt", "ocr"]
+CaptionKind = Literal["manual", "auto", "none"]
+
+MAX_CLIENT_CAPTIONS = 2000
+MAX_CLIENT_FRAMES = 40
+MAX_CLIENT_FRAME_BYTES = 400_000
+
+
+class CapturedFrame(BaseModel):
+    """브라우저에서 <canvas>로 캡처한 영상 화면 한 장(JPEG base64)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    time: str = Field(pattern=TIME_PATTERN)
+    image_base64: str = Field(min_length=1, max_length=600_000)
+
+    @field_validator("image_base64")
+    @classmethod
+    def _valid_jpeg_base64(cls, value: str) -> str:
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError) as e:
+            raise ValueError("화면 프레임의 base64 형식이 올바르지 않습니다.") from e
+        if len(raw) > MAX_CLIENT_FRAME_BYTES:
+            raise ValueError(f"화면 프레임 크기가 한도({MAX_CLIENT_FRAME_BYTES}바이트)를 넘었습니다.")
+        if not raw.startswith(b"\xff\xd8"):
+            raise ValueError("화면 프레임은 JPEG 이미지여야 합니다.")
+        return value
+
+    def jpeg_bytes(self) -> bytes:
+        return base64.b64decode(self.image_base64)
+
+
+class ClientExtraction(BaseModel):
+    """Chrome 확장 프로그램이 브라우저에서 추출한 영상 자막과 화면 프레임."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(default="", max_length=500)
+    duration: int = Field(default=0, ge=0, le=86400)
+    caption_kind: CaptionKind = "none"
+    captions: list[Segment] = Field(default_factory=list, max_length=MAX_CLIENT_CAPTIONS)
+    frames: list[CapturedFrame] = Field(default_factory=list, max_length=MAX_CLIENT_FRAMES)
+    warnings: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("captions")
+    @classmethod
+    def _captions_only(cls, value: list[Segment]) -> list[Segment]:
+        for segment in value:
+            if segment.source != "caption":
+                raise ValueError("extracted.captions 의 출처는 caption 이어야 합니다.")
+        return value
+
+    @model_validator(mode="after")
+    def _has_input(self) -> "ClientExtraction":
+        if not self.captions and not self.frames:
+            raise ValueError("추출된 자막이나 화면 프레임이 하나 이상 필요합니다.")
+        return self
 
 
 class VideoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: str = Field(max_length=500)
-    # 생략하면 수동 자막과 음성 인식 중 하나를 고른다. 기존 호출자가 출처를 지정할 수도 있다.
+    # 생략하면 자동 출처(브라우저 추출 또는 서버 자동 선택)를 쓴다. 기존 호출자가 출처를 지정할 수도 있다.
     sources: list[VideoSource] | None = Field(default=None, min_length=1)
     # 저장된 분석이 있어도 추출부터 다시 한다.
     force: bool = False
+    # Chrome 확장 프로그램이 브라우저에서 추출한 자막·화면 데이터. 있으면 서버에서 yt-dlp를 쓰지 않는다.
+    extracted: ClientExtraction | None = None
 
     @field_validator("url")
     @classmethod

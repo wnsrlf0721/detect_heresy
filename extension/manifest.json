@@ -1,18 +1,27 @@
 {
   "manifest_version": 3,
   "name": "이단성 분석",
-  "description": "유튜브 재생을 감지해 영상 분석을 요청하고 완료 결과를 엽니다.",
-  "version": "0.1.1",
+  "description": "유튜브 자막과 화면 글자를 브라우저에서 추출해 분석 서버로 보내고 결과를 엽니다.",
+  "version": "0.2.0",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "alarms", "notifications"],
-  "host_permissions": ["http://localhost/*"],
+  "permissions": ["storage", "alarms", "notifications", "tabs", "scripting"],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://*.onrender.com/*"
+  ],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html", "default_icon": "icon.png" },
   "icons": { "128": "icon.png" },
   "content_scripts": [
     {
       "matches": ["https://www.youtube.com/*"],
-      "js": ["youtube.js", "content.js"]
+      "js": ["youtube.js", "caption-parser.js", "frame-capture.js", "content.js"]
+    },
+    {
+      "matches": ["http://localhost:3000/*", "http://127.0.0.1:3000/*", "https://*.onrender.com/*"],
+      "js": ["bridge.js"]
     }
   ]
 }

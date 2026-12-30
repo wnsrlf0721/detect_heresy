@@ -7,6 +7,7 @@ import {
   ApiError,
   createAnalysis,
   createVideo,
+  EXTRACTION_REQUIRED_STATUS,
   formatDate,
   getAnalysis,
   getVideo,
@@ -19,6 +20,12 @@ import {
   VideoResponse,
   youtubeId,
 } from "@/lib/api";
+import {
+  type ExtensionStatus,
+  extractVideoWithExtension,
+  hasExtensionBridge,
+  pingExtension,
+} from "@/lib/extension";
 import { FindingCard, Gauge, RelatedList, ThinkingLog, Timeline, TopicPanel, TranscriptPanel } from "@/components/result";
 
 type Mode = "video" | "text";
@@ -141,6 +148,34 @@ function Step({ label, state }: { label: string; state: "wait" | "run" | "done" 
   );
 }
 
+function useExtensionStatus(): [ExtensionStatus, (next: ExtensionStatus) => void] {
+  const [status, setStatus] = useState<ExtensionStatus>("checking");
+
+  useEffect(() => {
+    let active = true;
+    const verify = async () => {
+      if (hasExtensionBridge()) {
+        const version = await pingExtension(800);
+        if (active) setStatus(version ? "connected" : "unavailable");
+        return;
+      }
+      const version = await pingExtension(500);
+      if (active) setStatus(version ? "connected" : "unavailable");
+    };
+    const onReady = () => {
+      void verify();
+    };
+    window.addEventListener("detect-heresy-extension-ready", onReady);
+    void verify();
+    return () => {
+      active = false;
+      window.removeEventListener("detect-heresy-extension-ready", onReady);
+    };
+  }, []);
+
+  return [status, setStatus];
+}
+
 export function Analyzer({ initialVideo }: { initialVideo?: VideoResponse }) {
   const [mode, setMode] = useState<Mode>("video");
   const [url, setUrl] = useState(initialVideo?.url ?? "");
@@ -150,6 +185,8 @@ export function Analyzer({ initialVideo }: { initialVideo?: VideoResponse }) {
   const [progress, setProgress] = useState({ lines: initialVideo?.log ?? [], times: initialVideo?.log_times ?? [] });
   const log = progress.lines;
   const [error, setError] = useState<string | null>(null);
+  const [extensionNeeded, setExtensionNeeded] = useState(false);
+  const [extensionStatus, setExtensionStatus] = useExtensionStatus();
   const [video, setVideo] = useState<VideoResponse | null>(initialVideo ?? null);
   const [transcript, setTranscript] = useState<TranscriptResult | null>(initialVideo?.transcript ?? null);
   const [result, setResult] = useState<AnalysisResult | null>(initialVideo?.result ?? null);
@@ -187,16 +224,79 @@ export function Analyzer({ initialVideo }: { initialVideo?: VideoResponse }) {
     setPhase("done");
   }
 
-  /** 추출 → 요약과 판별까지 한 작업이다. 같은 영상의 저장된 분석이 있으면 바로 끝난다.
-   * 추출이 끝나면 합친 텍스트를, 요약이 끝나면 요약을 판별 결과보다 먼저 보여 준다. */
+  /** 추출 → 요약과 판별까지 한 작업이다. 저장된 분석이 있으면 바로 끝난다.
+   * 서버에 저장된 추출 결과가 없으면 설치된 Chrome 확장 프로그램에 자막·화면 추출을 위임한다. */
   async function runVideo(run: number, force: boolean) {
+    const trimmed = url.trim();
+    const id = youtubeId(trimmed);
     setPhase("extracting");
+
+    const appendLocalLog = (line: string) => {
+      if (run !== runId.current) return;
+      setProgress((prev) => ({
+        lines: [...prev.lines, line],
+        times: [...prev.times, new Date().toISOString()],
+      }));
+    };
+
+    const extractViaExtension = async (): Promise<VideoResponse | null> => {
+      if (!id) throw new Error("유튜브 영상 주소에서 영상을 찾지 못했습니다.");
+      const connected = extensionStatus === "connected" || Boolean(await pingExtension(600));
+      if (run !== runId.current) return null;
+      if (!connected) {
+        setExtensionStatus("unavailable");
+        setExtensionNeeded(true);
+        setPhase("idle");
+        return null;
+      }
+      setExtensionStatus("connected");
+      appendLocalLog("Chrome 확장 프로그램에 유튜브 자막과 화면 추출을 요청했습니다.");
+      const extracted = await extractVideoWithExtension(trimmed, id, appendLocalLog);
+      if (run !== runId.current) return null;
+      appendLocalLog("추출한 데이터를 분석 서버로 보냅니다.");
+      return createVideo(trimmed, force, extracted);
+    };
+
+    let initialJob: VideoResponse | null = null;
+    if (force) {
+      const connected = extensionStatus === "connected" || Boolean(await pingExtension(600));
+      if (run !== runId.current) return;
+      if (connected) {
+        initialJob = await extractViaExtension();
+      } else {
+        try {
+          initialJob = await createVideo(trimmed, true);
+        } catch (e) {
+          if (e instanceof ApiError && e.status === EXTRACTION_REQUIRED_STATUS) {
+            setExtensionStatus("unavailable");
+            setExtensionNeeded(true);
+            setPhase("idle");
+            return;
+          }
+          throw e;
+        }
+      }
+    } else {
+      try {
+        initialJob = await createVideo(trimmed, false);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === EXTRACTION_REQUIRED_STATUS) {
+          initialJob = await extractViaExtension();
+        } else {
+          throw e;
+        }
+      }
+    }
+
+    if (!initialJob || run !== runId.current) return;
     const job = await waitFor(
-      await createVideo(url.trim(), force),
+      initialJob,
       getVideo,
       () => run === runId.current,
       (job) => {
-        setProgress({ lines: job.log, times: job.log_times ?? [] });
+        if (job.log.length > 0) {
+          setProgress({ lines: job.log, times: job.log_times ?? [] });
+        }
         setVideo(job);
         if (job.transcript) {
           setTranscript(job.transcript);
@@ -215,6 +315,7 @@ export function Analyzer({ initialVideo }: { initialVideo?: VideoResponse }) {
 
   function reset(): number {
     setError(null);
+    setExtensionNeeded(false);
     setProgress({ lines: [], times: [] });
     setVideo(null);
     setTranscript(null);
@@ -290,7 +391,10 @@ export function Analyzer({ initialVideo }: { initialVideo?: VideoResponse }) {
               key={value}
               type="button"
               disabled={busy}
-              onClick={() => setMode(value)}
+              onClick={() => {
+                setMode(value);
+                setExtensionNeeded(false);
+              }}
               className={`flex-1 whitespace-nowrap rounded-md px-4 py-1.5 ${mode === value ? "bg-white shadow-sm" : "text-zinc-500 hover:text-zinc-800"}`}
             >
               {value === "video" ? "영상 링크" : "텍스트 직접 입력"}
@@ -313,7 +417,15 @@ export function Analyzer({ initialVideo }: { initialVideo?: VideoResponse }) {
               className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 outline-none focus:border-zinc-900 disabled:bg-zinc-50"
             />
             <p className="mt-2 text-xs text-zinc-500">
-              사람이 작성한 한국어 자막을 우선 사용합니다. 자막을 가져올 수 없으면 음성을 받아씁니다. 화면 글자도 함께 분석합니다.
+              {extensionStatus === "connected" ? (
+                <span className="text-emerald-700">
+                  ✓ Chrome 확장 프로그램 연결됨 · 브라우저에서 자막(수동·자동)과 주요 화면 글자를 추출해 분석합니다.
+                </span>
+              ) : extensionStatus === "unavailable" ? (
+                "Chrome 확장 프로그램이 감지되지 않았습니다. 이미 분석된 영상은 바로 볼 수 있고, 새 영상 분석에는 Chrome 확장 프로그램이 필요합니다."
+              ) : (
+                "저장된 영상 분석 결과를 먼저 확인하고, 새 영상은 Chrome 확장 프로그램으로 자막과 화면 글자를 추출합니다."
+              )}
             </p>
           </>
         ) : (
@@ -347,6 +459,26 @@ export function Analyzer({ initialVideo }: { initialVideo?: VideoResponse }) {
           </div>
         )}
       </form>
+
+      {extensionNeeded && (
+        <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <p className="font-semibold">아직 분석되지 않은 영상입니다.</p>
+          <p className="mt-1 leading-6">
+            새 유튜브 영상의 자막과 화면 글자를 추출하려면 데스크톱 Chrome에 이단성 분석 확장 프로그램을 설치하고 페이지를 새로고침해 주세요.
+            확장 프로그램 없이 바로 확인하려면 의심 발언을 복사해 텍스트로 분석할 수 있습니다.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setExtensionNeeded(false);
+              setMode("text");
+            }}
+            className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            텍스트 직접 입력으로 전환
+          </button>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-red-800">

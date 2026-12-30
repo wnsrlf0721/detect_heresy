@@ -1,9 +1,10 @@
 from functools import lru_cache
+from typing import Literal
 
 from app.config import get_settings
 from app.db.repository import PgRepository, Repository
 from app.media.downloader import YtDlpSource
-from app.media.ocr import EasyOcrReader, VisionFrameReader
+from app.media.ocr import EasyOcrReader, VisionFrameReader, VisionReader
 from app.media.pipeline import TranscriptPipeline
 from app.media.preview import OEmbedPreview
 from app.media.stt import OpenAITranscriber, WhisperTranscriber
@@ -47,6 +48,10 @@ def get_related_min_similarity() -> float:
     return get_settings().related_min_similarity
 
 
+def get_extraction_mode() -> Literal["client", "server"]:
+    return get_settings().video_extraction_mode
+
+
 @lru_cache
 def get_repository() -> Repository:
     return PgRepository(get_settings().database_url)
@@ -55,6 +60,12 @@ def get_repository() -> Repository:
 @lru_cache
 def get_preview_source() -> OEmbedPreview:
     return OEmbedPreview()
+
+
+@lru_cache
+def get_vision_reader() -> VisionReader:
+    settings = get_settings()
+    return ClaudeVision(settings.anthropic_api_key, settings.ocr_model)
 
 
 @lru_cache
@@ -67,8 +78,7 @@ def get_pipeline() -> TranscriptPipeline:
     if settings.ocr_backend == "local":
         reader = EasyOcrReader(settings.ocr_interval_seconds, settings.local_device)
     else:
-        vision = ClaudeVision(settings.anthropic_api_key, settings.ocr_model)
-        reader = VisionFrameReader(vision, settings.ocr_interval_seconds)
+        reader = VisionFrameReader(get_vision_reader(), settings.ocr_interval_seconds)
     return TranscriptPipeline(
         source=YtDlpSource(settings.max_video_seconds), transcriber=transcriber, reader=reader
     )

@@ -15,6 +15,9 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "이단성 분석",
   description: "영상과 문장을 정통 교리와 비교해 근거와 함께 보여 줍니다.",
+  other: {
+    "detect-heresy-app": "1",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

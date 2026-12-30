@@ -3,6 +3,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from time import monotonic
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
@@ -10,22 +11,26 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from app.api.deps import (
     get_analysis_version,
     get_engine,
+    get_extraction_mode,
     get_pipeline,
     get_preview_source,
     get_related_min_similarity,
     get_repository,
     get_topic_service,
+    get_vision_reader,
 )
 from app.db.repository import Repository, StoredTranscript
 from app.errors import AnalysisError
 from app.media import youtube_video_id
+from app.media.client import build_client_transcript
+from app.media.ocr import VisionReader
 from app.media.pipeline import TranscriptPipeline
 from app.media.preview import PreviewSource, VideoNotFound
 from app.rag.engine import AnalysisEngine
 from app.rag.topic import TopicService
 from app.schemas.analysis import JobStatus, Segment
 from app.schemas.transcript import check_youtube_url
-from app.schemas.video import VideoPreview, VideoRequest, VideoResponse, VideoStatus
+from app.schemas.video import ClientExtraction, VideoPreview, VideoRequest, VideoResponse, VideoStatus
 from app.timing import measure, run_timed_job, submit_timed
 
 router = APIRouter(prefix="/videos", tags=["videos"])
@@ -64,6 +69,10 @@ def run_video(
     engine: AnalysisEngine,
     topics: TopicService,
     repository: Repository,
+    *,
+    extracted: ClientExtraction | None = None,
+    vision: VisionReader | None = None,
+    verified_title: str | None = None,
 ) -> bool:
     """추출(저장된 것이 있으면 재사용) → 요약과 판별을 동시에. 단계마다 저장해 GET 으로 진행 과정을 볼 수 있게 한다."""
 
@@ -79,9 +88,17 @@ def run_video(
             repository.set_status(job.id, JobStatus.RUNNING)
         if saved is None:
             stage = "extract"
-            logger.info("video_analysis.extraction_started analysis_id=%s video_id=%s", job.id, video_id)
+            logger.info(
+                "video_analysis.extraction_started analysis_id=%s video_id=%s mode=%s",
+                job.id, video_id, "client" if extracted is not None else "server",
+            )
             with measure("extraction"):
-                transcript = pipeline.run(job.url, log, automatic_speech=automatic_speech)
+                if extracted is not None:
+                    if vision is None:
+                        raise AnalysisError("화면 글자 인식기를 초기화하지 못했습니다.")
+                    transcript = build_client_transcript(extracted, vision, log, verified_title=verified_title)
+                else:
+                    transcript = pipeline.run(job.url, log, automatic_speech=automatic_speech)
             stage = "save_transcript"
             with measure("db_write_transcript"):
                 saved = repository.save_transcript(job.id, video_id, transcript, automatic_speech=automatic_speech)
@@ -158,7 +175,10 @@ def create_video(
     response: Response,
     version: str = Depends(get_analysis_version),
     min_similarity: float = Depends(get_related_min_similarity),
+    extraction_mode: Literal["client", "server"] = Depends(get_extraction_mode),
     pipeline: TranscriptPipeline = Depends(get_pipeline),
+    vision: VisionReader = Depends(get_vision_reader),
+    preview_source: PreviewSource = Depends(get_preview_source),
     engine: AnalysisEngine = Depends(get_engine),
     topics: TopicService = Depends(get_topic_service),
     repository: Repository = Depends(get_repository),
@@ -177,8 +197,28 @@ def create_video(
             logger.info("video_analysis.job_reused analysis_id=%s video_id=%s", existing.id, video_id)
             return existing  # 같은 분석이 진행 중이면 그 작업을 같이 기다린다.
 
-    # 판별 기준이나 출처만 바뀐 경우에는 내려받기와 음성 인식을 다시 하지 않는다.
-    saved = None if request.force else repository.find_transcript(video_id, automatic_speech=not sources)
+    # 판별 기준이나 출처만 바뀐 경우에는 내려받기와 추출을 다시 하지 않는다.
+    # 클라이언트가 새 추출 데이터를 직접 보낸 경우에는 새로 저장한다.
+    saved = (
+        None
+        if (request.force or request.extracted is not None)
+        else repository.find_transcript(video_id, automatic_speech=not sources)
+    )
+    if saved is None and request.extracted is None and extraction_mode == "client":
+        raise HTTPException(
+            status_code=428,
+            detail="저장된 영상 추출 결과가 없습니다. Chrome 확장 프로그램으로 자막과 화면을 추출해 주세요.",
+        )
+
+    verified_title: str | None = None
+    if saved is None and request.extracted is not None:
+        try:
+            verified_title = preview_source.lookup(video_id).title
+        except VideoNotFound as e:
+            raise HTTPException(status_code=404, detail="영상이 없거나 비공개 영상입니다.") from e
+        except AnalysisError as e:
+            logger.warning("video_analysis.preview_check_failed video_id=%s error=%s", video_id, type(e).__name__)
+
     job = VideoResponse(
         id=str(uuid4()),
         status=JobStatus.PENDING,
@@ -187,8 +227,26 @@ def create_video(
         created_at=datetime.now(UTC),
     )
     repository.create_video_analysis(job, video_id, version)
-    logger.info("video_analysis.job_saved analysis_id=%s video_id=%s force=%s", job.id, video_id, request.force)
-    background.add_task(run_timed_job, "video", job.id, run_video, job, video_id, saved, pipeline, engine, topics, repository)
+    logger.info(
+        "video_analysis.job_saved analysis_id=%s video_id=%s force=%s extracted=%s",
+        job.id, video_id, request.force, request.extracted is not None,
+    )
+    background.add_task(
+        run_timed_job,
+        "video",
+        job.id,
+        run_video,
+        job,
+        video_id,
+        saved,
+        pipeline,
+        engine,
+        topics,
+        repository,
+        extracted=request.extracted,
+        vision=vision,
+        verified_title=verified_title,
+    )
     return job
 
 
