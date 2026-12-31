@@ -8,6 +8,10 @@ const { normalizeSite, resultUrl } = require("../site.js");
 const {
   formatTime,
   extractPlayerResponse,
+  extractInitialData,
+  extractInnertubeConfig,
+  findTranscriptParams,
+  parseTranscriptApiResponse,
   extractVideoMetadata,
   selectCaptionTrack,
   captionJson3Url,
@@ -362,4 +366,65 @@ test("captureSampledFrames captures frames without calling requestAnimationFrame
   assert.ok(result.frames.length >= 2 && result.frames.length <= 4);
   assert.ok(drawCount >= 4);
   assert.equal(result.frames[0].time, "00:02");
+});
+
+test("extractInitialData, extractInnertubeConfig, findTranscriptParams, and parseTranscriptApiResponse work end-to-end", () => {
+  const html = `
+    <script>
+      ytcfg.set({"INNERTUBE_API_KEY":"AIzaTestKey","INNERTUBE_CONTEXT":{"client":{"clientName":"WEB","clientVersion":"2.20261201"}}});
+      var ytInitialData = {"engagementPanels":[{"engagementPanelSectionListRenderer":{"targetId":"engagement-panel-searchable-transcript","content":{"continuationItemRenderer":{"continuationEndpoint":{"getTranscriptEndpoint":{"params":"CgtaWVgxMjM="}}}}}}]};
+    </script>
+  `;
+  const cfg = extractInnertubeConfig(html);
+  assert.equal(cfg.apiKey, "AIzaTestKey");
+  assert.equal(cfg.context.client.clientName, "WEB");
+
+  const initialData = extractInitialData(html);
+  assert.equal(findTranscriptParams(initialData), "CgtaWVgxMjM=");
+
+  const apiResponse = {
+    actions: [
+      {
+        updateEngagementPanelAction: {
+          content: {
+            transcriptRenderer: {
+              content: {
+                transcriptSearchPanelRenderer: {
+                  body: {
+                    transcriptSegmentListRenderer: {
+                      initialSegments: [
+                        {
+                          transcriptSegmentRenderer: {
+                            startMs: "4000",
+                            snippet: { runs: [{ text: "오늘의 말씀은 욕심에 대한 성경의 가르침입니다." }] },
+                          },
+                        },
+                        {
+                          transcriptSegmentRenderer: {
+                            startMs: "12000",
+                            snippet: { runs: [{ text: "가".repeat(60) }] },
+                          },
+                        },
+                        {
+                          transcriptSegmentRenderer: {
+                            startTimeText: { simpleText: "2:05" },
+                            snippet: { simpleText: "마지막 정리 문장입니다." },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  };
+
+  assert.deepEqual(parseTranscriptApiResponse(apiResponse), [
+    { time: "00:04", text: "오늘의 말씀은 욕심에 대한 성경의 가르침입니다. " + "가".repeat(60), source: "caption" },
+    { time: "02:05", text: "마지막 정리 문장입니다.", source: "caption" },
+  ]);
 });

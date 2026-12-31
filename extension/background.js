@@ -61,7 +61,7 @@ async function notify(id) {
   }
 }
 
-async function getPlayerResponseFromTab(tabId, videoId) {
+async function getPageContextFromTab(tabId, videoId) {
   if (!tabId) return null;
   try {
     const results = await chrome.scripting.executeScript({
@@ -70,10 +70,23 @@ async function getPlayerResponseFromTab(tabId, videoId) {
       func: (expectedId) => {
         const player = document.querySelector("#movie_player");
         const fromPlayer = typeof player?.getPlayerResponse === "function" ? player.getPlayerResponse() : null;
-        if (fromPlayer?.videoDetails?.videoId === expectedId) return fromPlayer;
-        const initial = window.ytInitialPlayerResponse;
-        if (initial?.videoDetails?.videoId === expectedId) return initial;
-        return null;
+        const playerResponse =
+          fromPlayer?.videoDetails?.videoId === expectedId
+            ? fromPlayer
+            : window.ytInitialPlayerResponse?.videoDetails?.videoId === expectedId
+              ? window.ytInitialPlayerResponse
+              : null;
+        const initialData =
+          window.ytInitialData?.currentVideoEndpoint?.watchEndpoint?.videoId === expectedId
+            ? window.ytInitialData
+            : null;
+        const apiKey = typeof window.ytcfg?.get === "function" ? window.ytcfg.get("INNERTUBE_API_KEY") : null;
+        const context = typeof window.ytcfg?.get === "function" ? window.ytcfg.get("INNERTUBE_CONTEXT") : null;
+        return {
+          playerResponse,
+          initialData,
+          innertube: apiKey && context ? { apiKey, context } : null,
+        };
       },
       args: [videoId],
     });
@@ -83,7 +96,7 @@ async function getPlayerResponseFromTab(tabId, videoId) {
   }
 }
 
-async function fetchPlayerResponseFromWatch(videoId) {
+async function fetchWatchPageBundle(videoId) {
   const response = await fetch(canonicalVideoUrl(videoId), {
     credentials: "include",
     cache: "no-store",
@@ -93,14 +106,219 @@ async function fetchPlayerResponseFromWatch(videoId) {
     throw new Error(`유튜브 페이지를 불러오지 못했습니다 (${response.status}).`);
   }
   const html = await response.text();
-  const parsed = extractPlayerResponse(html);
-  if (!parsed) {
+  const playerResponse = extractPlayerResponse(html);
+  const initialData = extractInitialData(html);
+  const innertube = extractInnertubeConfig(html);
+  if (!playerResponse && !initialData) {
     throw new Error("유튜브 영상 정보를 읽지 못했습니다. 비공개이거나 접근할 수 없는 영상일 수 있습니다.");
   }
-  return parsed;
+  return { playerResponse, initialData, innertube };
 }
 
-async function fetchCaptions(playerResponse) {
+async function fetchTranscriptViaInnertube(innertube, initialData, captionKind) {
+  if (!innertube?.apiKey || !innertube?.context || !initialData) return null;
+  const params = findTranscriptParams(initialData);
+  if (!params) return null;
+
+  try {
+    const clientContext = {
+      ...innertube.context,
+      client: {
+        ...(innertube.context.client ?? {}),
+        hl: "ko",
+      },
+    };
+    const headers = {
+      "Content-Type": "application/json",
+      "X-YouTube-Client-Name": "1",
+    };
+    if (clientContext.client?.clientVersion) {
+      headers["X-YouTube-Client-Version"] = String(clientContext.client.clientVersion);
+    }
+    const response = await fetch(
+      `https://www.youtube.com/youtubei/v1/get_transcript?key=${encodeURIComponent(innertube.apiKey)}&prettyPrint=false`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers,
+        body: JSON.stringify({ context: clientContext, params }),
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    const captions = parseTranscriptApiResponse(data);
+    if (captions.length === 0) return null;
+    return {
+      caption_kind: captionKind || "auto",
+      captions,
+      warnings: [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 유튜브 페이지 MAIN 월드에서 same-origin 쿠키·Origin 으로 get_transcript 를 호출한다. */
+async function fetchTranscriptInTab(tabId, params, captionKind) {
+  if (!tabId || !params) return null;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: async (transcriptParams) => {
+        const apiKey = window.ytcfg?.get?.("INNERTUBE_API_KEY");
+        const baseCtx = window.ytcfg?.get?.("INNERTUBE_CONTEXT");
+        if (!apiKey || !baseCtx) return null;
+        const context = { ...baseCtx, client: { ...(baseCtx.client ?? {}), hl: "ko" } };
+        const res = await fetch(`/youtubei/v1/get_transcript?key=${encodeURIComponent(apiKey)}&prettyPrint=false`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-YouTube-Client-Name": "1",
+            ...(context.client?.clientVersion ? { "X-YouTube-Client-Version": String(context.client.clientVersion) } : {}),
+          },
+          body: JSON.stringify({ context, params: transcriptParams }),
+        });
+        if (!res.ok) return null;
+        return await res.json();
+      },
+      args: [params],
+    });
+    const data = results?.[0]?.result;
+    if (!data) return null;
+    const captions = parseTranscriptApiResponse(data);
+    if (captions.length === 0) return null;
+    return { caption_kind: captionKind || "auto", captions, warnings: [] };
+  } catch {
+    return null;
+  }
+}
+
+/** 유튜브 페이지 MAIN 월드에서 플레이어 자체의 pot 서명 timedtext 응답을 가로챈다. */
+async function fetchLivePlayerCaptionsInTab(tabId, selectedTrack) {
+  if (!tabId || !selectedTrack?.track) return null;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: async (languageCode, kind) => {
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const isTimedText = (url) => typeof url === "string" && url.includes("/api/timedtext");
+
+        // 플레이어가 아직 DOM에 붙지 않았으면 짧게 대기한다.
+        for (let i = 0; i < 15; i += 1) {
+          if (document.querySelector("#movie_player")) break;
+          await sleep(200);
+        }
+
+        // 1) 이미 플레이어가 pot 서명 timedtext 를 요청한 기록이 있으면 그대로 다시 읽는다.
+        const perfEntries = performance
+          .getEntriesByType("resource")
+          .map((e) => e.name)
+          .filter((name) => isTimedText(name) && name.includes("pot="));
+        for (const signedUrl of perfEntries.reverse()) {
+          try {
+            const u = new URL(signedUrl);
+            u.searchParams.set("fmt", "json3");
+            const r = await fetch(u.toString(), { credentials: "include" });
+            if (r.ok) {
+              const text = await r.text();
+              if (text.trim()) return text;
+            }
+          } catch {
+            // 다음 후보 시도
+          }
+        }
+
+        // 2) 잠시 fetch / XHR 을 감시하면서 플레이어의 자막 모듈을 켜 pot 서명 요청을 유도한다.
+        const origFetch = window.fetch;
+        const origOpen = XMLHttpRequest.prototype.open;
+        const origSend = XMLHttpRequest.prototype.send;
+        let resolved = false;
+        let resolveCapture;
+        const capturedPromise = new Promise((resolve) => {
+          resolveCapture = (body) => {
+            if (resolved) return;
+            resolved = true;
+            resolve(body);
+          };
+        });
+
+        window.fetch = function (...args) {
+          const reqUrl = typeof args[0] === "string" ? args[0] : args[0]?.url;
+          const promise = origFetch.apply(this, args);
+          if (isTimedText(reqUrl)) {
+            promise
+              .then((res) => res.clone().text())
+              .then((text) => {
+                if (text && text.trim()) resolveCapture(text);
+              })
+              .catch(() => {});
+          }
+          return promise;
+        };
+
+        XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+          this.__dhTimedTextUrl = typeof url === "string" && isTimedText(url) ? url : null;
+          return origOpen.call(this, method, url, ...rest);
+        };
+        XMLHttpRequest.prototype.send = function (...args) {
+          if (this.__dhTimedTextUrl) {
+            this.addEventListener(
+              "load",
+              () => {
+                if (typeof this.responseText === "string" && this.responseText.trim()) {
+                  resolveCapture(this.responseText);
+                }
+              },
+              { once: true },
+            );
+          }
+          return origSend.apply(this, args);
+        };
+
+        const timer = setTimeout(() => resolveCapture(null), 6500);
+        try {
+          const player = document.querySelector("#movie_player");
+          if (player) {
+            try {
+              player.mute?.();
+              player.playVideo?.();
+              player.loadModule?.("captions");
+              const trackSpec = kind === "auto" ? { languageCode, kind: "asr" } : { languageCode };
+              player.setOption?.("captions", "track", trackSpec);
+            } catch {
+              // 버튼 토글로 폴백
+            }
+          }
+          const subBtn = document.querySelector(".ytp-subtitles-button");
+          if (subBtn && subBtn.getAttribute("aria-pressed") === "false") {
+            subBtn.click();
+          }
+          return await capturedPromise;
+        } finally {
+          clearTimeout(timer);
+          window.fetch = origFetch;
+          XMLHttpRequest.prototype.open = origOpen;
+          XMLHttpRequest.prototype.send = origSend;
+        }
+      },
+      args: [selectedTrack.track.languageCode || "ko", selectedTrack.kind],
+    });
+    const rawBody = results?.[0]?.result;
+    if (typeof rawBody !== "string" || !rawBody.trim()) return null;
+    const fromJson3 = parseJson3(rawBody);
+    const parsed = fromJson3.length > 0 ? fromJson3 : parseTimedTextXml(rawBody);
+    if (parsed.length === 0) return null;
+    return { caption_kind: selectedTrack.kind, captions: parsed, warnings: [] };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchCaptionsDirect(playerResponse) {
   const selected = selectCaptionTrack(playerResponse);
   if (!selected) {
     return {
@@ -141,7 +359,7 @@ async function fetchCaptions(playerResponse) {
   };
 }
 
-function waitForTabComplete(tabId, timeoutMs = 10_000) {
+function waitForTabComplete(tabId, timeoutMs = 12_000) {
   return new Promise((resolve, reject) => {
     let finished = false;
     const finish = (fn, value) => {
@@ -156,7 +374,7 @@ function waitForTabComplete(tabId, timeoutMs = 10_000) {
       if (updatedId === tabId && info.status === "complete") finish(resolve, true);
     };
     const onRemoved = (removedId) => {
-      if (removedId === tabId) finish(reject, new Error("캡처 탭이 닫혔습니다."));
+      if (removedId === tabId) finish(reject, new Error("캡처 창이 닫혔습니다."));
     };
     const timer = setTimeout(() => finish(resolve, false), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
@@ -170,6 +388,207 @@ function waitForTabComplete(tabId, timeoutMs = 10_000) {
   });
 }
 
+/**
+ * 유튜브 페이지 MAIN 월드에서 #movie_player API(mute/playVideo/seekTo/pauseVideo)로
+ * 실제 MSE 영상 프레임을 버퍼링하고 <canvas>로 중복 제거 캡처한다.
+ */
+async function captureFramesInMainWorld(tabId, { duration, dense, maxFrames, timeoutMs }) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: async (opts) => {
+      const SAME_FRAME_DIFF = 2.0;
+      const THUMB_WIDTH = 160;
+      const THUMB_HEIGHT = 90;
+      const MAX_FRAME_SIDE = 960;
+      const JPEG_QUALITY = 0.78;
+      const MAX_FRAME_BASE64_CHARS = 500_000;
+
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const formatTime = (sec) => {
+        const total = Math.max(0, Math.floor(Number(sec) || 0));
+        const h = Math.floor(total / 3600);
+        const m = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+        const s = String(total % 60).padStart(2, "0");
+        return h > 0 ? `${h}:${m}:${s}` : `${m}:${s}`;
+      };
+      const computeDiff = (a, b) => {
+        if (!a || !b || a.length !== b.length || a.length === 0) return 255;
+        let sum = 0;
+        for (let i = 0; i < a.length; i += 1) sum += Math.abs(a[i] - b[i]);
+        return sum / a.length;
+      };
+      const isBlank = (gray) => {
+        let min = 255;
+        let max = 0;
+        for (let i = 0; i < gray.length; i += 1) {
+          if (gray[i] < min) min = gray[i];
+          if (gray[i] > max) max = gray[i];
+        }
+        return max - min < 12;
+      };
+      const buildTimes = (totalSec, dense, maxFrames) => {
+        const total = Math.floor(Number(totalSec) || 0);
+        if (total <= 0) return [0];
+        if (total <= 3) return [Math.floor(total / 2)];
+        if (total <= 10) {
+          const picks = [1, 4, 7].filter((t) => t < total);
+          return picks.length > 0 ? picks : [1];
+        }
+        const start = Math.min(2, Math.floor(total * 0.05));
+        const end = Math.max(start, total - 2);
+        const span = Math.max(1, end - start);
+        const step = Math.max(dense ? 4 : 20, Math.ceil(span / Math.max(1, maxFrames)));
+        const times = [];
+        for (let t = start; t <= end && times.length < maxFrames; t += step) times.push(t);
+        return times.length > 0 ? times : [start];
+      };
+
+      const deadline = Date.now() + (opts.timeoutMs || 18_000);
+      let player = null;
+      let video = null;
+      const mountDeadline = Math.min(deadline, Date.now() + 7000);
+      while (Date.now() < mountDeadline) {
+        player = document.querySelector("#movie_player");
+        video =
+          document.querySelector("#movie_player video.html5-main-video") ||
+          document.querySelector("video");
+        if (video) break;
+        await sleep(200);
+      }
+      if (!video) {
+        return { frames: [], warnings: ["영상 플레이어를 찾지 못해 화면 글자 캡처를 건너뛰었습니다."] };
+      }
+
+      // 유튜브 플레이어 API 로 음소거 재생을 시작해 MSE 버퍼링을 확실히 유도한다.
+      try {
+        video.muted = true;
+        player?.mute?.();
+        player?.playVideo?.();
+        const p = video.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {
+        // 무시하고 readyState 확인 진행
+      }
+
+      const readyDeadline = Math.min(deadline, Date.now() + 8000);
+      while (Date.now() < readyDeadline) {
+        const adShowing = Boolean(video.closest(".ad-showing") || player?.classList?.contains("ad-showing"));
+        if (!adShowing && video.readyState >= 2 && video.videoWidth > 0) break;
+        await sleep(250);
+      }
+      if (video.closest(".ad-showing") || player?.classList?.contains("ad-showing")) {
+        player?.pauseVideo?.();
+        video.pause();
+        return { frames: [], warnings: ["광고 재생 중이라 화면 프레임 캡처를 건너뛰었습니다."] };
+      }
+      if (video.readyState < 2 || !video.videoWidth) {
+        player?.pauseVideo?.();
+        video.pause();
+        return { frames: [], warnings: ["영상 화면이 준비되지 않아 화면 프레임 캡처를 건너뛰었습니다."] };
+      }
+
+      const playerDuration = typeof player?.getDuration === "function" ? Math.floor(player.getDuration() || 0) : 0;
+      const videoDuration = Number.isFinite(video.duration) && video.duration > 0 ? Math.floor(video.duration) : 0;
+      const effectiveDuration = playerDuration || videoDuration || opts.duration || 0;
+      const times = buildTimes(effectiveDuration, Boolean(opts.dense), opts.maxFrames || 8);
+
+      const seekToTime = (seconds, budgetMs) => {
+        if (Math.abs((video.currentTime || 0) - seconds) < 0.25 && video.readyState >= 2) {
+          return Promise.resolve(true);
+        }
+        return new Promise((resolve) => {
+          let done = false;
+          const finish = (ok) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            video.removeEventListener("seeked", onSeeked);
+            resolve(ok);
+          };
+          const onSeeked = () => finish(true);
+          const timer = setTimeout(() => finish(Math.abs((video.currentTime || 0) - seconds) < 1.5), budgetMs);
+          video.addEventListener("seeked", onSeeked, { once: true });
+          try {
+            if (typeof player?.seekTo === "function") {
+              player.seekTo(seconds, true);
+            } else {
+              video.currentTime = seconds;
+            }
+          } catch {
+            try {
+              video.currentTime = seconds;
+            } catch {
+              finish(false);
+            }
+          }
+        });
+      };
+
+      const thumbCanvas = document.createElement("canvas");
+      thumbCanvas.width = THUMB_WIDTH;
+      thumbCanvas.height = THUMB_HEIGHT;
+      const thumbCtx = thumbCanvas.getContext("2d", { willReadFrequently: true });
+      const frameCanvas = document.createElement("canvas");
+      const frameCtx = frameCanvas.getContext("2d");
+
+      const frames = [];
+      let lastThumb = null;
+
+      for (const targetTime of times) {
+        if (Date.now() >= deadline) break;
+        const seeked = await seekToTime(targetTime, Math.min(2500, Math.max(500, deadline - Date.now())));
+        if (!seeked) continue;
+
+        const decodeEnd = Math.min(deadline, Date.now() + 800);
+        while (video.readyState < 2 && Date.now() < decodeEnd) {
+          await sleep(80);
+        }
+        if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) continue;
+
+        try {
+          thumbCtx.drawImage(video, 0, 0, THUMB_WIDTH, THUMB_HEIGHT);
+          const pixels = thumbCtx.getImageData(0, 0, THUMB_WIDTH, THUMB_HEIGHT).data;
+          const gray = new Uint8Array(THUMB_WIDTH * THUMB_HEIGHT);
+          for (let i = 0, j = 0; i < pixels.length; i += 4, j += 1) {
+            gray[j] = Math.round(0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2]);
+          }
+          if (isBlank(gray)) continue;
+          if (lastThumb && computeDiff(gray, lastThumb) < SAME_FRAME_DIFF) continue;
+
+          const scale = Math.min(1, MAX_FRAME_SIDE / Math.max(video.videoWidth, video.videoHeight));
+          const w = Math.max(1, Math.round(video.videoWidth * scale));
+          const h = Math.max(1, Math.round(video.videoHeight * scale));
+          frameCanvas.width = w;
+          frameCanvas.height = h;
+          frameCtx.drawImage(video, 0, 0, w, h);
+
+          const dataUrl = frameCanvas.toDataURL("image/jpeg", JPEG_QUALITY);
+          const prefix = "data:image/jpeg;base64,";
+          if (!dataUrl.startsWith(prefix)) continue;
+          const imageBase64 = dataUrl.slice(prefix.length);
+          if (!imageBase64 || imageBase64.length > MAX_FRAME_BASE64_CHARS) continue;
+
+          frames.push({ time: formatTime(targetTime), image_base64: imageBase64 });
+          lastThumb = gray;
+        } catch {
+          // 다음 프레임 계속
+        }
+      }
+
+      try {
+        player?.pauseVideo?.();
+        video.pause();
+      } catch {
+        // 무시
+      }
+      return { frames, warnings: [] };
+    },
+    args: [{ duration, dense, maxFrames, timeoutMs }],
+  });
+  return results?.[0]?.result ?? { frames: [], warnings: [] };
+}
+
 function withTimeout(promise, ms, message) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -178,48 +597,48 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function sendTabMessageWithRetry(tabId, payload, attempts = 8, totalTimeoutMs = 25_000) {
-  const deadline = Date.now() + totalTimeoutMs;
-  for (let i = 0; i < attempts; i += 1) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error("화면 캡처 응답 시간이 지났습니다.");
-    try {
-      return await withTimeout(
-        chrome.tabs.sendMessage(tabId, payload),
-        remaining,
-        "화면 캡처 응답 시간이 지났습니다.",
-      );
-    } catch (error) {
-      if (i === attempts - 1 || Date.now() >= deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
-  }
-  return null;
-}
-
-async function captureFramesInBackgroundTab(
+async function extractInHelperWindow(
   videoId,
-  { duration, dense, maxFrames, retryCaptions = false },
+  { duration, dense, maxFrames, retryCaptions = false, selectedTrack = null, fallbackTranscriptParams = null },
 ) {
-  let tab = null;
+  let helperWindow = null;
+  let helperTabId = null;
   try {
-    tab = await chrome.tabs.create({
+    // 비활성 탭(active: false)은 visibilityState=hidden 이라 유튜브가 영상 디코딩을 막는다.
+    // 포커스를 뺏지 않는 작은 음소거 팝업 창을 잠깐 열어 실제 프레임을 디코딩하고 즉시 닫는다.
+    helperWindow = await chrome.windows.create({
       url: canonicalVideoUrl(videoId) + EXTRACT_HASH,
-      active: false,
+      type: "popup",
+      width: 480,
+      height: 320,
+      focused: false,
     });
-    captureTabIds.add(tab.id);
-    await chrome.tabs.update(tab.id, { muted: true }).catch(() => {});
-    await waitForTabComplete(tab.id);
+    helperTabId = helperWindow?.tabs?.[0]?.id ?? null;
+    if (!helperTabId) {
+      throw new Error("화면 캡처 보조 창을 열지 못했습니다.");
+    }
+    captureTabIds.add(helperTabId);
+    await chrome.tabs.update(helperTabId, { muted: true }).catch(() => {});
+    await waitForTabComplete(helperTabId);
 
     let liveMetadata = null;
     let liveCaptions = null;
     if (retryCaptions) {
-      const livePlayer = await getPlayerResponseFromTab(tab.id, videoId);
+      const pageCtx = await getPageContextFromTab(helperTabId, videoId);
+      const livePlayer = pageCtx?.playerResponse ?? null;
       if (livePlayer) {
         liveMetadata = extractVideoMetadata(livePlayer);
-        if (!liveMetadata.isLive) {
-          const fetched = await fetchCaptions(livePlayer);
-          if (fetched.captions.length > 0) liveCaptions = fetched;
+        selectedTrack = selectedTrack ?? selectCaptionTrack(livePlayer);
+      }
+      if (!liveMetadata?.isLive) {
+        // 1차: 유튜브 탭 내부 same-origin InnerTube get_transcript
+        const transcriptParams = findTranscriptParams(pageCtx?.initialData) ?? fallbackTranscriptParams;
+        if (transcriptParams) {
+          liveCaptions = await fetchTranscriptInTab(helperTabId, transcriptParams, selectedTrack?.kind ?? "auto");
+        }
+        // 2차: 플레이어 자체의 pot 서명 timedtext 요청 가로채기
+        if (!liveCaptions && selectedTrack) {
+          liveCaptions = await fetchLivePlayerCaptionsInTab(helperTabId, selectedTrack);
         }
       }
     }
@@ -228,21 +647,19 @@ async function captureFramesInBackgroundTab(
     const effectiveMaxFrames = liveCaptions ? 8 : maxFrames;
     const effectiveDuration = liveMetadata?.duration || duration;
     const captureBudgetMs = effectiveDense ? 20_000 : 15_000;
-    const response = await sendTabMessageWithRetry(
-      tab.id,
-      {
-        type: "capture-frames",
+    const captured = await withTimeout(
+      captureFramesInMainWorld(helperTabId, {
         duration: effectiveDuration,
         dense: effectiveDense,
         maxFrames: effectiveMaxFrames,
         timeoutMs: captureBudgetMs,
-      },
-      8,
+      }),
       captureBudgetMs + 6000,
+      "화면 프레임 캡처 시간이 지났습니다.",
     );
     return {
-      frames: Array.isArray(response?.frames) ? response.frames : [],
-      warnings: Array.isArray(response?.warnings) ? response.warnings : [],
+      frames: Array.isArray(captured?.frames) ? captured.frames : [],
+      warnings: Array.isArray(captured?.warnings) ? captured.warnings : [],
       liveMetadata,
       liveCaptions,
     };
@@ -254,9 +671,11 @@ async function captureFramesInBackgroundTab(
       liveCaptions: null,
     };
   } finally {
-    if (tab?.id) {
-      captureTabIds.delete(tab.id);
-      await chrome.tabs.remove(tab.id).catch(() => {});
+    if (helperTabId) captureTabIds.delete(helperTabId);
+    if (helperWindow?.id) {
+      await chrome.windows.remove(helperWindow.id).catch(() => {});
+    } else if (helperTabId) {
+      await chrome.tabs.remove(helperTabId).catch(() => {});
     }
   }
 }
@@ -266,45 +685,76 @@ async function extractVideoData(
   { tabId = null, currentFrame = null, captureFullFrames = false, onProgress = () => {} } = {},
 ) {
   onProgress("브라우저에서 유튜브 영상 정보와 자막을 확인하는 중입니다.");
-  let playerResponse = await getPlayerResponseFromTab(tabId, videoId);
-  if (!playerResponse) {
+  const tabContext = await getPageContextFromTab(tabId, videoId);
+  let bundle = tabContext?.playerResponse ? tabContext : null;
+
+  if (!bundle || !bundle.initialData || !bundle.innertube) {
     try {
-      playerResponse = await fetchPlayerResponseFromWatch(videoId);
+      const fetched = await fetchWatchPageBundle(videoId);
+      bundle = {
+        playerResponse: bundle?.playerResponse ?? fetched.playerResponse,
+        initialData: bundle?.initialData ?? fetched.initialData,
+        innertube: bundle?.innertube ?? fetched.innertube,
+      };
     } catch (error) {
-      if (!captureFullFrames) throw error;
+      if (!bundle?.playerResponse && !captureFullFrames) throw error;
     }
   }
 
+  const playerResponse = bundle?.playerResponse ?? null;
   let metadata = playerResponse ? extractVideoMetadata(playerResponse) : { title: "", duration: 0, isLive: false };
   if (metadata.isLive) {
     throw new Error("실시간 방송은 분석할 수 없습니다.");
   }
 
-  let captionData = playerResponse
-    ? await fetchCaptions(playerResponse)
-    : { caption_kind: "none", captions: [], warnings: [] };
+  const selectedTrack = playerResponse ? selectCaptionTrack(playerResponse) : null;
+  const watchTranscriptParams = findTranscriptParams(bundle?.initialData);
+  let captionData = null;
+
+  // 1차: 유튜브 내장 스크립트 API(get_transcript, pot 토큰 불필요)
+  if (bundle?.innertube && bundle?.initialData) {
+    captionData = await fetchTranscriptViaInnertube(
+      bundle.innertube,
+      bundle.initialData,
+      selectedTrack?.kind ?? "auto",
+    );
+  }
+  // 2차: 활성 유튜브 탭이 있으면 플레이어 자체의 pot 서명 timedtext 가로채기
+  if (!captionData && tabId && selectedTrack) {
+    captionData = await fetchLivePlayerCaptionsInTab(tabId, selectedTrack);
+  }
+  // 3차: 기존 timedtext baseUrl 직접 조회
+  if (!captionData && playerResponse) {
+    captionData = await fetchCaptionsDirect(playerResponse);
+  }
+  if (!captionData) {
+    captionData = { caption_kind: "none", captions: [], warnings: [] };
+  }
+
   let warnings = [...captionData.warnings];
   if (captionData.captions.length > 0) {
     const label = captionData.caption_kind === "manual" ? "수동 자막" : "자동 자막";
     onProgress(`브라우저에서 ${label} ${captionData.captions.length}구간을 가져왔습니다.`);
   } else {
-    onProgress("한국어 자막을 찾지 못해 백그라운드 탭에서 자막과 화면 글자를 확인합니다.");
+    onProgress("자막을 보조 창에서 다시 확인하고 주요 화면 글자를 캡처합니다.");
   }
 
   let frames = [];
-  const needBackgroundCapture = captureFullFrames || captionData.captions.length === 0;
-  if (needBackgroundCapture) {
+  const needHelperWindow = captureFullFrames || captionData.captions.length === 0;
+  if (needHelperWindow) {
     const dense = captionData.captions.length === 0;
     onProgress(
       dense
-        ? "자막 확인 및 주요 화면 캡처를 진행하는 중입니다."
-        : "판서·자막 확인을 위해 주요 화면을 캡처하는 중입니다.",
+        ? "보조 창에서 자막 확인 및 주요 화면 캡처를 진행하는 중입니다."
+        : "판서·자막 확인을 위해 보조 창에서 주요 화면을 캡처하는 중입니다.",
     );
-    const captured = await captureFramesInBackgroundTab(videoId, {
+    const captured = await extractInHelperWindow(videoId, {
       duration: metadata.duration,
       dense,
       maxFrames: dense ? 16 : 8,
       retryCaptions: captionData.captions.length === 0,
+      selectedTrack,
+      fallbackTranscriptParams: watchTranscriptParams,
     });
     if (captured.liveMetadata) {
       if (captured.liveMetadata.isLive) {
@@ -332,7 +782,8 @@ async function extractVideoData(
   }
 
   if (captionData.captions.length === 0 && frames.length === 0) {
-    throw new Error(warnings[0] || "이 영상에서 자막이나 화면 글자를 추출하지 못했습니다.");
+    const reason = warnings.filter(Boolean).join(" / ");
+    throw new Error(reason || "이 영상에서 자막이나 화면 글자를 추출하지 못했습니다.");
   }
 
   return {

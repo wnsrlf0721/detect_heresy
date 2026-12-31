@@ -203,12 +203,128 @@ function parseTimedTextXml(xml) {
   return groupCaptionLines(lines);
 }
 
+function extractInitialData(html) {
+  if (typeof html !== "string" || !html) return null;
+  const markers = [
+    "var ytInitialData =",
+    "window[\"ytInitialData\"] =",
+    "ytInitialData =",
+  ];
+  for (const marker of markers) {
+    const parsed = extractJsonObject(html, marker);
+    if (parsed && typeof parsed === "object") return parsed;
+  }
+  return null;
+}
+
+function extractInnertubeConfig(html) {
+  if (typeof html !== "string" || !html) return null;
+  let searchFrom = 0;
+  let apiKey = null;
+  let context = null;
+  while (searchFrom < html.length) {
+    const idx = html.indexOf("ytcfg.set(", searchFrom);
+    if (idx === -1) break;
+    const obj = extractJsonObject(html.slice(idx), "ytcfg.set(");
+    if (obj && typeof obj === "object") {
+      if (typeof obj.INNERTUBE_API_KEY === "string") apiKey = obj.INNERTUBE_API_KEY;
+      if (obj.INNERTUBE_CONTEXT && typeof obj.INNERTUBE_CONTEXT === "object") context = obj.INNERTUBE_CONTEXT;
+      if (apiKey && context) break;
+    }
+    searchFrom = idx + 10;
+  }
+  return apiKey && context ? { apiKey, context } : null;
+}
+
+/** ytInitialData 안에서 getTranscriptEndpoint.params 를 위치와 무관하게 찾는다. */
+function findTranscriptParams(root) {
+  if (!root || typeof root !== "object") return null;
+  const queue = [root];
+  const seen = new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    if (typeof current.getTranscriptEndpoint?.params === "string" && current.getTranscriptEndpoint.params) {
+      return current.getTranscriptEndpoint.params;
+    }
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (item && typeof item === "object") queue.push(item);
+      }
+    } else {
+      for (const value of Object.values(current)) {
+        if (value && typeof value === "object") queue.push(value);
+      }
+    }
+  }
+  return null;
+}
+
+function parseTimeLabel(label) {
+  if (typeof label !== "string") return 0;
+  const parts = label.trim().split(":").map((part) => Number(part));
+  if (parts.length < 2 || parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  return parts.reduce((acc, part) => acc * 60 + part, 0);
+}
+
+/** youtubei/v1/get_transcript 응답 JSON에서 타임스탬프 구간을 추출한다. */
+function parseTranscriptApiResponse(data) {
+  if (!data || typeof data !== "object") return [];
+  const queue = [data];
+  const seen = new Set();
+  let initialSegments = null;
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    if (Array.isArray(current.initialSegments) && current.initialSegments.length > 0) {
+      initialSegments = current.initialSegments;
+      break;
+    }
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (item && typeof item === "object") queue.push(item);
+      }
+    } else {
+      for (const value of Object.values(current)) {
+        if (value && typeof value === "object") queue.push(value);
+      }
+    }
+  }
+  if (!initialSegments) return [];
+
+  const lines = [];
+  for (const item of initialSegments) {
+    const seg = item?.transcriptSegmentRenderer;
+    if (!seg) continue;
+    const text = Array.isArray(seg.snippet?.runs)
+      ? seg.snippet.runs.map((r) => (typeof r?.text === "string" ? r.text : "")).join("")
+      : typeof seg.snippet?.simpleText === "string"
+        ? seg.snippet.simpleText
+        : "";
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (!clean) continue;
+    const startMs = Number(seg.startMs);
+    const startSeconds = Number.isFinite(startMs)
+      ? startMs / 1000
+      : parseTimeLabel(seg.startTimeText?.simpleText ?? "");
+    lines.push({ startSeconds, text: clean });
+  }
+  return groupCaptionLines(lines);
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     CAPTION_MIN_CHARS,
     formatTime,
     extractJsonObject,
     extractPlayerResponse,
+    extractInitialData,
+    extractInnertubeConfig,
+    findTranscriptParams,
+    parseTimeLabel,
+    parseTranscriptApiResponse,
     extractVideoMetadata,
     selectCaptionTrack,
     captionJson3Url,
